@@ -113,7 +113,7 @@ class EventStore:
 
             # Request-to-match: delta between request-created event and first rank event per thread
             rows = self._conn.execute(
-                "SELECT thread_id, node, created_at FROM events "
+                "SELECT thread_id, node, payload_summary, created_at FROM events "
                 "WHERE node IN ('discover','rank') OR payload_summary LIKE '%request created%' "
                 "ORDER BY thread_id, id"
             ).fetchall()

@@ -138,10 +138,27 @@ def _status_explained(entity: str, row: dict) -> str:
     text = _STATUS_EXPLAINED.get(
         (entity, st), f"{st.capitalize()} — see marketplace for details."
     )
-    ts = row.get("confirmed_at") or row.get("decided_at") or row.get("created_at")
+    ts = _readable_timestamp(
+        row.get("confirmed_at") or row.get("decided_at") or row.get("created_at")
+    )
     if ts:
         text += f" Recorded {ts}."
     return text
+
+
+def _readable_timestamp(value) -> str:
+    """Human-readable timestamp. Some synthetic seed rows carry placeholder
+    values (e.g. "-4"), which must never reach a user-facing string."""
+    if not value:
+        return ""
+    raw = str(value).strip()
+    try:
+        import datetime as _dt
+
+        parsed = _dt.datetime.fromisoformat(raw)
+        return parsed.strftime("%d %b %Y, %H:%M")
+    except (ValueError, TypeError):
+        return ""
 
 
 # ---------------------------------------------------------------------------
