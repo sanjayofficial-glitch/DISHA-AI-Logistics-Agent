@@ -1,7 +1,10 @@
 /** API client — talks to the DISHA backend. The Clerk-style JWT is sent as
  *  Authorization: Bearer. Never store API keys in the browser. */
 
-const API_URL = (import.meta.env.VITE_DISHA_API_URL as string | undefined) ?? "http://127.0.0.1:8000";
+/** Relative by default so the browser only ever talks to the origin it is
+ *  served from; Vite proxies /api to the FastAPI service (see vite.config.ts).
+ *  VITE_DISHA_API_URL can override this for a split deployment. */
+export const API_URL = (import.meta.env.VITE_DISHA_API_URL as string | undefined) ?? "/api";
 
 const TOKEN_KEY = "disha_demo_token";
 const USER_KEY = "disha_demo_user";
@@ -78,7 +81,10 @@ export interface ChatDone {
   status: string;
   thread_id: string;
   provider: string;
-  reply: string;
+  /** The backend does NOT include the reply in the done event — the visible
+   *  answer only exists in the streamed `chunk` lines. Kept optional so a
+   *  future backend can add it without breaking the client. */
+  reply?: string;
   approval_required: boolean;
   pending_action: PendingAction | null;
   candidates: Candidate[];
@@ -310,6 +316,9 @@ export interface ApprovalRow {
   thread_id: string;
   type: string;
   summary: string;
+  /** What will actually be written if approved. Owner-scoped, from the
+   *  LangGraph checkpoint (additive field — the human gate must show it). */
+  payload?: Record<string, unknown>;
   created_at: string;
 }
 

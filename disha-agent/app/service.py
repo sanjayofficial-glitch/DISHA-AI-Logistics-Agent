@@ -180,6 +180,9 @@ class AgentService:
                     "thread_id": tid,
                     "type": pa.get("type"),
                     "summary": pa.get("summary", ""),
+                    # Additive (Phase 1.2): the human gate must show WHAT will be
+                    # written, not just a one-line summary. Owner-scoped above.
+                    "payload": pa.get("payload") or {},
                     "created_at": pa.get("created_at", ""),
                 })
         return out
