@@ -3,37 +3,31 @@
 
 const API_URL = (import.meta.env.VITE_DISHA_API_URL as string | undefined) ?? "http://127.0.0.1:8000";
 
-const TOKEN_KEY = "disha_demo_token";
-const USER_KEY = "disha_demo_user";
-
 export interface DemoUser {
   user_id: string;
   display_name: string;
   role: "shipper" | "transporter";
 }
 
-export function saveSession(token: string, user: DemoUser) {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+// Clerk-sourced token getter, wired up by the Clerk-enabled App shell via
+// session.getToken({ template: "supabase" }).
+let clerkGetToken: (() => Promise<string | null>) | null = null;
+
+export function setClerkTokenGetter(fn: () => Promise<string | null>) {
+  clerkGetToken = fn;
+}
+
+export async function getToken(): Promise<string | null> {
+  if (clerkGetToken) return clerkGetToken();
+  return null;
 }
 
 export function clearSession() {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_KEY);
-}
-
-export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  clerkGetToken = null;
 }
 
 export function getUser(): DemoUser | null {
-  const raw = localStorage.getItem(USER_KEY);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as DemoUser;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export class ApiError extends Error {
@@ -45,7 +39,7 @@ export class ApiError extends Error {
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  const token = getToken();
+  const token = await getToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(init.headers as Record<string, string> | undefined),
@@ -245,6 +239,130 @@ export async function myNotifications(): Promise<NotificationRow[]> {
   return (await apiJson<{ notifications: NotificationRow[] }>("/portal/notifications")).notifications;
 }
 
+// ---------------------------------------------------------------------------
+// Voice intake (hands-free spoken request building)
+// ---------------------------------------------------------------------------
+
+export type VoiceRole = "shipper" | "trucker";
+export type VoiceMode = "guided" | "freeform";
+export type VoiceLanguage = "en" | "hi" | "od";
+export type VoiceStatus = "collecting" | "confirming" | "done";
+export type VoicePhase = "search" | "offer";
+
+export interface VoiceResult {
+  type: "request_created" | "load_search" | "offer_created";
+  request?: MarketplaceRequest;
+  candidates?: Candidate[];
+  count?: number;
+  offer?: Record<string, unknown>;
+}
+
+export interface VoiceTurnResponse {
+  session_id: string;
+  role: VoiceRole;
+  mode: VoiceMode;
+  language: VoiceLanguage;
+  status: VoiceStatus;
+  phase: VoicePhase;
+  field: string | null;
+  filled: Record<string, unknown>;
+  missing: string[];
+  summary?: string | null;
+  ask?: string | null;
+  offer_prompt?: string | null;
+  result?: VoiceResult | null;
+  provider: string;
+  demo_mode: boolean;
+}
+
+export async function voiceStart(role: VoiceRole, mode: VoiceMode, language: VoiceLanguage = "en"): Promise<VoiceTurnResponse> {
+  return apiJson<VoiceTurnResponse>("/voice/intake/start", {
+    method: "POST",
+    body: JSON.stringify({ role, mode, language }),
+  });
+}
+
+export async function voiceTurn(
+  sessionId: string,
+  transcript = "",
+  confirm = false,
+): Promise<VoiceTurnResponse> {
+  return apiJson<VoiceTurnResponse>("/voice/intake/turn", {
+    method: "POST",
+    body: JSON.stringify({ session_id: sessionId, transcript, confirm }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Full voice-to-action pipeline (POST /api/voice/command)
+// Server-side STT is primary (Groq Whisper -> Gnani -> faster-whisper);
+// browser speech remains the fallback when no audio is sent.
+// ---------------------------------------------------------------------------
+
+export interface VoiceCommandResponse {
+  status: string;
+  reply: string;
+  spoken: string;
+  llm_provider: string;
+  stt_provider: string;
+  tts_provider: string;
+  demo_mode: boolean;
+  raw_message: string;
+  normalized_transcript: string;
+  voice_payload: Record<string, unknown>;
+  thread_id?: string;
+  approval_required?: boolean;
+  pending_action?: PendingAction | null;
+  candidates?: Candidate[];
+  search_mode?: string | null;
+  missing_fields?: string[];
+  auto_filled?: Record<string, unknown> | null;
+  audio_b64?: string | null;
+  audio_format?: string | null;
+}
+
+/** Send recorded audio (or a transcript) through the backend voice pipeline. */
+export async function voiceCommand(
+  input: { audioBlob?: Blob; transcript?: string; role?: VoiceRole; language?: VoiceLanguage; threadId?: string },
+): Promise<VoiceCommandResponse> {
+    const token = await getToken();
+
+    if (input.audioBlob) {
+    const form = new FormData();
+    form.append("audio_file", input.audioBlob, "recording.webm");
+    if (input.role) form.append("role", input.role);
+    form.append("language", input.language ?? "en");
+    if (input.threadId) form.append("thread_id", input.threadId);
+    const res = await fetch(`${API_URL}/api/voice/command`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    if (res.status === 401) clearSession();
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const body = await res.json();
+        if (body?.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail);
+    }
+    return (await res.json()) as VoiceCommandResponse;
+  }
+
+  return apiJson<VoiceCommandResponse>("/api/voice/command", {
+    method: "POST",
+    body: JSON.stringify({
+      transcript: input.transcript ?? "",
+      role: input.role,
+      language: input.language ?? "en",
+      thread_id: input.threadId,
+    }),
+  });
+}
+
 export interface Fact {
   id: string;
   user_id: string;
@@ -267,3 +385,160 @@ export async function addFact(text: string): Promise<Fact> {
 export async function deleteFact(id: string) {
   await apiJson(`/memory/${id}`, { method: "DELETE" });
 }
+
+// ---------------------------------------------------------------------------
+// Onboarding (personal coordinator profile)
+// ---------------------------------------------------------------------------
+
+export type OnboardingRole = "shipper" | "trucker";
+export type ServicePreference = "fastest_dispatch" | "best_rate" | "verified_gps";
+
+export interface UserProfile {
+  user_id?: string;
+  role: OnboardingRole;
+  display_name: string;
+  company_or_fleet_name: string;
+  base_city: string;
+  preferred_language: string;
+  cargo_or_truck_type: string;
+  typical_capacity_tons: number | null;
+  preferred_corridors: string[];
+  facilities: Record<string, boolean>;
+  service_preference: ServicePreference | null;
+  onboarding_completed: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Compatibility alias (older code paths refer to the profile this way). */
+export type OnboardingProfile = UserProfile;
+
+export interface OnboardingPayload {
+  role: OnboardingRole;
+  display_name?: string;
+  company_or_fleet_name?: string;
+  base_city?: string;
+  preferred_language?: string;
+  cargo_or_truck_type?: string;
+  typical_capacity_tons?: number | null;
+  preferred_corridors?: string[];
+  facilities?: Record<string, boolean>;
+  service_preference?: ServicePreference | null;
+}
+
+export interface OnboardingProfileResponse {
+  profile: UserProfile | null;
+  onboarding_completed: boolean;
+}
+
+export async function getOnboardingProfile(): Promise<OnboardingProfileResponse> {
+  return apiJson<OnboardingProfileResponse>("/api/onboarding/profile");
+}
+
+export interface OnboardingCompleteResponse {
+  profile: UserProfile;
+  facts: Fact[];
+  onboarding_completed: boolean;
+  role: OnboardingRole;
+}
+
+/** Persist the profile and let the backend seed the AI memory facts. */
+export async function completeOnboarding(payload: OnboardingPayload): Promise<OnboardingCompleteResponse> {
+  return apiJson<OnboardingCompleteResponse>("/api/onboarding/complete", {
+    method: "POST",
+    body: JSON.stringify({ ...payload, onboarding_completed: true }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Tracking (shipment status & milestones)
+// ---------------------------------------------------------------------------
+
+export interface TrackingStatus {
+  request: {
+    id: string;
+    status: string;
+    origin_city: string;
+    destination_city: string;
+    goods: string | null;
+    weight_tonnes: number;
+    pickup_date: string | null;
+    budget_inr: number | null;
+    created_at: string;
+    confirmed_at: string | null;
+    shipper_user_id: string;
+  };
+  is_demo: boolean;
+  source: string;
+}
+
+export interface TrackingMilestone {
+  id: string;
+  trip_id: string;
+  user_id: string;
+  milestone: string;
+  note: string;
+  created_at: string;
+}
+
+export interface TrackingMilestonesResponse {
+  request_id: string;
+  trip_id: string | null;
+  milestones: TrackingMilestone[];
+}
+
+export async function trackingStatus(requestId: string): Promise<TrackingStatus> {
+  return apiJson<TrackingStatus>(`/api/tracking/${encodeURIComponent(requestId)}`);
+}
+
+export async function trackingMilestones(requestId: string): Promise<TrackingMilestonesResponse> {
+  return apiJson<TrackingMilestonesResponse>(`/api/tracking/${encodeURIComponent(requestId)}/milestones`);
+}
+
+export interface TrackingMilestoneBody {
+  milestone: string;
+  note: string;
+}
+
+export async function trackingRecordMilestone(
+  tripId: string,
+  body: TrackingMilestoneBody,
+): Promise<{ milestone: string; note: string; created_at: string }> {
+  return apiJson(`/api/tracking/${encodeURIComponent(tripId)}/milestones`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Support tickets
+// ---------------------------------------------------------------------------
+
+export interface Ticket {
+  id: string;
+  user_id: string;
+  subject: string;
+  description: string;
+  status: string;
+  priority: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TicketBody {
+  subject: string;
+  description: string;
+  priority: string;
+}
+
+export async function supportCreateTicket(body: TicketBody): Promise<{ ticket: Ticket; is_demo: boolean; source: string }> {
+  return apiJson("/api/support/tickets", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function supportListTickets(): Promise<{ tickets: Ticket[]; is_demo: boolean; source: string }> {
+  return apiJson("/api/support/tickets");
+}
+

@@ -1,0 +1,27 @@
+{
+  "cities": [
+    {"canonical": "Rourkela", "aliases": ["rourkela", "rourke la", "rkl", "roorkela"], "state": "Odisha", "pincode": "769001"},
+    {"canonical": "Ranchi", "aliases": ["ranchi", "ranchi city"], "state": "Jharkhand", "pincode": "834001"},
+    {"canonical": "Kolkata", "aliases": ["kolkata", "calcutta"], "state": "West Bengal", "pincode": "700001"},
+    {"canonical": "Jamshedpur", "aliases": ["jamshedpur", "tatanagar"], "state": "Jharkhand", "pincode": "831001"},
+    {"canonical": "Bhubaneswar", "aliases": ["bhubaneswar", "bhubaneswar city", "bbsr"], "state": "Odisha", "pincode": "751001"},
+    {"canonical": "Cuttack", "aliases": ["cuttack"], "state": "Odisha", "pincode": "753001"},
+    {"canonical": "Patna", "aliases": ["patna"], "state": "Bihar", "pincode": "800001"},
+    {"canonical": "Siliguri", "aliases": ["siliguri"], "state": "West Bengal", "pincode": "734001"},
+    {"canonical": "Durgapur", "aliases": ["durgapur"], "state": "West Bengal", "pincode": "713201"},
+    {"canonical": "Asansol", "aliases": ["asansol"], "state": "West Bengal", "pincode": "713301"},
+    {"canonical": "Paradip", "aliases": ["paradip", "paradeep", "paradeep port"], "state": "Odisha", "pincode": "754142"},
+    {"canonical": "Nagpur", "aliases": ["nagpur"], "state": "Maharashtra", "pincode": "440001"},
+    {"canonical": "Raipur", "aliases": ["raipur"], "state": "Chhattisgarh", "pincode": "492001"},
+    {"canonical": "Bhilai", "aliases": ["bhilai"], "state": "Chhattisgarh", "pincode": "490001"},
+    {"canonical": "Bilaspur", "aliases": ["bilaspur"], "state": "Chhattisgarh", "pincode": "495001"},
+    {"canonical": "Gaya", "aliases": ["gaya"], "state": "Bihar", "pincode": "823001"},
+    {"canonical": "Dhanbad", "aliases": ["dhanbad"], "state": "Jharkhand", "pincode": "826001"},
+    {"canonical": "Bokaro", "aliases": ["bokaro"], "state": "Jharkhand", "pincode": "827001"},
+    {"canonical": "Balasore", "aliases": ["balasore", "baleswar"], "state": "Odisha", "pincode": "756001"},
+    {"canonical": "Berhampur", "aliases": ["berhampur", "brahmapur"], "state": "Odisha", "pincode": "760001"},
+    {"canonical": "Sambalpur", "aliases": ["sambalpur", "sambal pur", "sambhalpur"], "state": "Odisha", "pincode": "768001"},
+    {"canonical": "Jharsuguda", "aliases": ["jharsuguda", "jhar su guda", "jharsuguda city"], "state": "Odisha", "pincode": "768201"},
+    {"canonical": "Angul", "aliases": ["angul", "angul district"], "state": "Odisha", "pincode": "759122"}
+  ]
+}

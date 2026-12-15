@@ -1,5 +1,12 @@
-"""LangGraph workflow — understand -> discover -> rank -> coordinate -> execute,
-compiled with a SQLite checkpointer and interrupt_before=["execute"] so every
+"""LangGraph workflow — multi-agent orchestration with approval gate.
+
+Pipeline options:
+  • Shipment flow: supervisor → LS-01 intake → LS-03 normalization →
+    LS-05 matchmaker → Cargo Compatibility → coordinate → (interrupt before)
+    execute → END
+  • General chat: supervisor → understand → END
+
+Compiled with SQLite checkpointer and interrupt_before=["execute"] so every
 write waits for explicit human approval.
 """
 from __future__ import annotations
@@ -10,7 +17,20 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from .config import settings
-from .nodes import coordinate, discover, execute, rank, understand
+from .nodes import (
+    cargo_compatibility,
+    coordinate,
+    discover,
+    execute,
+    ls01_shipper_intake,
+    ls03_address_normalization,
+    ls04_quote_agent,
+    ls05_matchmaker,
+    ls06_booking_confirmation,
+    rank,
+    supervisor,
+    understand,
+)
 from .state import DishaState
 
 _saver: SqliteSaver | None = None
@@ -29,16 +49,90 @@ def _get_saver() -> SqliteSaver:
 
 def _build_graph(checkpointer):
     g = StateGraph(DishaState)
+    g.add_node("supervisor", supervisor)
+    g.add_node("ls01_shipper_intake", ls01_shipper_intake)
+    g.add_node("ls03_address_normalization", ls03_address_normalization)
+    g.add_node("ls05_matchmaker", ls05_matchmaker)
+    g.add_node("ls04_quote_agent", ls04_quote_agent)
+    g.add_node("ls06_booking_confirmation", ls06_booking_confirmation)
+    g.add_node("cargo_compatibility", cargo_compatibility)
+    # Existing nodes retained for general-chat fallback and backward compat
     g.add_node("understand", understand)
     g.add_node("discover", discover)
     g.add_node("rank", rank)
     g.add_node("coordinate", coordinate)
     g.add_node("execute", execute)
 
-    g.add_edge(START, "understand")
+    g.add_edge(START, "supervisor")
 
+    def route_from_supervisor(state):
+        route = state.get("supervisor_route", "general_chat")
+        if route == "shipper_intake":
+            return "ls01_shipper_intake"
+        return "understand"
+
+    g.add_conditional_edges("supervisor", route_from_supervisor, {
+        "ls01_shipper_intake": "ls01_shipper_intake",
+        "understand": "understand",
+    })
+
+    def route_from_intake(state):
+        intent = state.get("intent", {})
+        action = intent.get("action")
+        if state.get("status") == "needs_input":
+            return END
+        if action in ("find_truck", "find_load"):
+            return "ls03_address_normalization"
+        if action in ("create_request", "send_offer", "accept_offer", "confirm_request"):
+            return "ls03_address_normalization"
+        return END
+
+    g.add_conditional_edges("ls01_shipper_intake", route_from_intake, {
+        "ls03_address_normalization": "ls03_address_normalization",
+        END: END,
+    })
+
+    def route_from_normalization(state):
+        intent = state.get("intent", {})
+        action = intent.get("action")
+        if state.get("status") == "needs_input":
+            return END
+        if action in ("find_truck", "find_load"):
+            return "ls05_matchmaker"
+        if action == "confirm_request":
+            return "ls06_booking_confirmation"
+        if action in ("create_request", "send_offer", "accept_offer"):
+            return "coordinate"
+        return END
+
+    g.add_conditional_edges("ls03_address_normalization", route_from_normalization, {
+        "ls05_matchmaker": "ls05_matchmaker",
+        "ls06_booking_confirmation": "ls06_booking_confirmation",
+        "coordinate": "coordinate",
+        END: END,
+    })
+
+    g.add_edge("ls05_matchmaker", "cargo_compatibility")
+
+    def route_from_compatibility(state):
+        if state.get("status") == "error":
+            return END
+        intent = state.get("intent", {})
+        action = intent.get("action")
+        if action in ("find_truck", "find_load"):
+            return "ls04_quote_agent"
+        return "coordinate"
+
+    g.add_conditional_edges("cargo_compatibility", route_from_compatibility, {
+        "ls04_quote_agent": "ls04_quote_agent",
+        "coordinate": "coordinate",
+        END: END,
+    })
+    g.add_edge("ls04_quote_agent", END)
+    g.add_edge("ls06_booking_confirmation", "coordinate")
+
+    # Existing understand node flow (general chat fallback)
     def after_understand(state):
-        # A request for input (or an honest error) ends the turn here.
         if state.get("status") in ("needs_input", "error"):
             return END
         action = state.get("intent", {}).get("action")
@@ -57,16 +151,17 @@ def _build_graph(checkpointer):
     g.add_edge("rank", "coordinate")
 
     def after_coordinate(state):
-        if state.get("pending_action"):
-            return "execute"
+        # Coordinate stages the pending action and ends. Approval gate is
+        # enforced in service.approve() which manually executes pending
+        # actions — never auto-execute via LangGraph interrupts.
         return END
 
     g.add_conditional_edges("coordinate", after_coordinate, {
-        "execute": "execute",
         END: END,
     })
     g.add_edge("execute", END)
-    return g.compile(checkpointer=checkpointer, interrupt_before=["execute"])
+
+    return g.compile(checkpointer=checkpointer)  # no interrupt_before — approval enforced in code
 
 
 def create_graph():

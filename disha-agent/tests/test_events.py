@@ -13,7 +13,9 @@ def test_events_recorded_per_node(client):
     done = [m for m in lines if m["type"] == "done"][0]
     events = client.get(f"/threads/{done['thread_id']}/events", headers=auth_headers(tok)).json()["events"]
     nodes = [e["node"] for e in events]
-    assert "understand" in nodes
+    assert "supervisor" in nodes
+    assert "ls01_shipper_intake" in nodes
+    assert "ls03_address_normalization" in nodes
     assert "coordinate" in nodes
     assert "execute" not in nodes  # not approved yet
 

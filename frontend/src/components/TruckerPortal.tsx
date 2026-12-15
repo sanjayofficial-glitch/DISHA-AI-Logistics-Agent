@@ -1,15 +1,45 @@
 import { useCallback, useEffect, useState } from "react";
-import { chat, approve, myOffers, truckerShipments, Shipment, Offer, ApiError } from "../lib/api";
+import { chat, approve, myOffers, truckerShipments, Shipment, Offer, ApiError, OnboardingProfile } from "../lib/api";
 import { DemoBadge } from "./DemoBadge";
-import { Loader2, Send } from "lucide-react";
+import { GlassCard } from "./ui/GlassCard";
+import { EmptyState } from "./ui/EmptyState";
+import { StatusPill } from "./ui/StatusPill";
+import { Loader2, Send, Truck } from "lucide-react";
 
-export function TruckerPortal() {
+/** Pre-filter the load board with the saved profile: corridor cities and
+ *  max payload capacity, ordered by the chosen AI service mode. */
+function filterForProfile(rows: Shipment[], profile?: OnboardingProfile | null): Shipment[] {
+  if (!profile) return rows;
+  const corridors = new Set(
+    [profile.base_city, ...profile.preferred_corridors]
+      .map((c) => (c || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const capacity = profile.typical_capacity_tons;
+  const filtered = rows.filter((s) => {
+    if (capacity != null && Number(s.weight_tonnes) > capacity) return false;
+    if (corridors.size === 0) return true;
+    return corridors.has((s.origin_city || "").toLowerCase()) || corridors.has((s.destination_city || "").toLowerCase());
+  });
+  const out = [...filtered];
+  if (profile.service_preference === "best_rate") {
+    out.sort((a, b) => (b.budget_inr ?? 0) - (a.budget_inr ?? 0) || b.score - a.score);
+  } else if (profile.service_preference === "fastest_dispatch") {
+    out.sort((a, b) => (a.pickup_date || "9999").localeCompare(b.pickup_date || "9999") || b.score - a.score);
+  } else {
+    out.sort((a, b) => b.score - a.score);
+  }
+  return out;
+}
+
+export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null }) {
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [prices, setPrices] = useState<Record<string, string>>({});
+  const visibleShipments = filterForProfile(shipments, profile);
 
   const refresh = useCallback(async () => {
     try {
@@ -66,23 +96,55 @@ export function TruckerPortal() {
 
   return (
     <div className="grid lg:grid-cols-2 gap-6">
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+      <GlassCard className="p-5">
         <div className="flex items-center gap-2 mb-4">
-          <h1 className="text-lg font-bold">Trucker Portal</h1>
+          <h1 className="text-lg font-bold text-slate-50">Trucker Portal</h1>
           <DemoBadge />
         </div>
+        {profile && (
+          <div className="flex flex-wrap items-center gap-2 -mt-2 mb-3 text-[11px] text-slate-400">
+            <span className="font-medium text-slate-300">{profile.company_or_fleet_name || "Your fleet"}</span>
+            <span>·</span>
+            <span>base: {profile.base_city || "—"}</span>
+            {profile.preferred_language && (
+              <span className="chip border-slate-700 text-slate-400">{profile.preferred_language}</span>
+            )}
+            {profile.cargo_or_truck_type && (
+              <span className="chip border-slate-700 text-slate-400">{profile.cargo_or_truck_type.replace(/_/g, " ")}</span>
+            )}
+            {profile.typical_capacity_tons != null && (
+              <span className="chip border-slate-700 text-slate-400">{profile.typical_capacity_tons}T max</span>
+            )}
+            {shipments.length > visibleShipments.length && (
+              <span className="text-[10px] text-slate-500">
+                {shipments.length - visibleShipments.length} load(s) hidden by your profile filters
+              </span>
+            )}
+          </div>
+        )}
         <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400 mb-3">Compatible pending loads</h2>
         {error && <div className="text-xs text-red-400 mb-3">{error}</div>}
         {statusLine && (
           <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2 mb-3">{statusLine}</div>
         )}
-        <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
-          {shipments.length === 0 && <div className="text-sm text-slate-500">No pending loads right now.</div>}
-          {shipments.map((s) => (
-            <div key={s.id} className="rounded-xl bg-slate-950 border border-slate-800 p-4">
+        <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1 scrollbar-hide">
+          {visibleShipments.length === 0 && (
+            <div className="flex flex-col items-center gap-3 py-8 text-center">
+              <svg className="h-12 text-slate-700" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="6" width="28" height="20" rx="4" />
+                <path d="M8 10 L24 10 M8 20 L24 20" />
+                <circle cx="16" cy="13" r="1.5" fill="currentColor" />
+                <path d="M13 16 L16 13 L19 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <p className="text-sm text-slate-200">No pending loads right now.</p>
+              <p className="text-xs text-slate-500">Matches appear here once a shipment is posted to this corridor.</p>
+            </div>
+          )}
+          {visibleShipments.map((s) => (
+            <div key={s.id} className="group glass rounded-xl border-b-0 p-4 lift hover:border-white/20">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-sm font-semibold">
+                  <div className="text-sm font-semibold text-slate-100">
                     {s.origin_city} → {s.destination_city}
                   </div>
                   <div className="text-xs text-slate-400 mt-0.5">
@@ -97,7 +159,7 @@ export function TruckerPortal() {
                 </div>
                 <div className="text-right space-y-2">
                   <input
-                    className="w-28 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-disha-600/60"
+                    className="w-28 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-disha-600/60 min-h-[10px]"
                     placeholder="₹"
                     value={prices[s.id] ?? ""}
                     onChange={(e) => setPrices((p) => ({ ...p, [s.id]: e.target.value }))}
@@ -105,7 +167,7 @@ export function TruckerPortal() {
                   <button
                     onClick={() => sendOffer(s)}
                     disabled={busy}
-                    className="w-full flex items-center justify-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-disha-600/20 border border-disha-600/40 text-disha-500 hover:bg-disha-600/30 disabled:opacity-40"
+                    className="press w-full flex items-center justify-center gap-1.5 text-xs px-2.5 py-1.5 min-h-[44px] rounded-lg bg-disha-600/20 border border-disha-600/40 text-disha-500 hover:bg-disha-600/30 disabled:opacity-40"
                   >
                     {busy ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
                     Send offer
@@ -115,17 +177,23 @@ export function TruckerPortal() {
             </div>
           ))}
         </div>
-      </section>
+      </GlassCard>
 
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+      <GlassCard className="p-5">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400 mb-3">My offers & jobs</h2>
-        {offers.length === 0 && <div className="text-sm text-slate-500">No offers yet — send one from the left panel.</div>}
+        {offers.length === 0 && (
+          <EmptyState
+            icon={<Truck size={22} />}
+            title="No offers yet"
+            description="Send one from the panel above."
+          />
+        )}
         <div className="space-y-3">
           {offers.map((o) => (
-            <div key={o.id} className="rounded-xl bg-slate-950 border border-slate-800 p-4">
+            <div key={o.id} className="group glass rounded-xl border-b-0 p-4 lift hover:border-white/20">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-sm font-semibold">
+                  <div className="text-sm font-semibold text-slate-100">
                     {o.origin_city || "—"} → {o.destination_city || "—"}
                   </div>
                   <div className="text-xs text-slate-400 mt-0.5">
@@ -135,22 +203,12 @@ export function TruckerPortal() {
                   <div className="text-[10px] font-mono text-slate-500 mt-1">{o.id} · {o.request_id}</div>
                 </div>
                 <div className="flex flex-col items-end gap-2">
-                  <span
-                    className={`text-[10px] uppercase tracking-wide rounded-md px-2 py-0.5 border ${
-                      o.status === "accepted"
-                        ? "text-emerald-300 border-emerald-500/40 bg-emerald-500/10"
-                        : o.status === "declined"
-                          ? "text-red-400 border-red-500/40 bg-red-500/10"
-                          : "text-amber-300 border-amber-500/40 bg-amber-500/10"
-                    }`}
-                  >
-                    {o.status}
-                  </span>
+                  <StatusPill status={o.status} />
                   {o.status === "pending" && (
                     <button
                       onClick={() => acceptOffer(o)}
                       disabled={busy}
-                      className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-600/40 text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-40"
+                      className="press flex items-center gap-1 text-xs px-2.5 py-1.5 min-h-[44px] rounded-lg bg-emerald-600/20 border border-emerald-600/40 text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-40"
                     >
                       Accept offer
                     </button>
@@ -160,7 +218,7 @@ export function TruckerPortal() {
             </div>
           ))}
         </div>
-      </section>
+      </GlassCard>
     </div>
   );
 }

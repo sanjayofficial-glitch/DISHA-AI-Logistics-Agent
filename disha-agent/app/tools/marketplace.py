@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from ..context import current_user_id
+from ..tools.negotiation import compute_offer_expiry, NegotiationError
 from .matching import rank_candidates
 from .registry import Tool, register
 
@@ -75,15 +76,38 @@ class CreateShipmentRequestArgs(BaseModel):
     vehicle_type: str = Field(default="", max_length=50)
     pickup_date: str = Field(default="", max_length=10)
     budget_inr: float | None = Field(default=None, gt=0)
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 def _create_shipment_request(store, args: dict) -> dict:
+    idempotency_key = args.get("idempotency_key")
     payload = dict(args)
+    payload.pop("idempotency_key", None)
     payload["origin"] = clean_city(args["origin"])
     payload["destination"] = clean_city(args["destination"])
     payload["shipper_user_id"] = current_user_id()
+
+    # Duplicate prevention: check for existing pending request from same user
+    # on same route with same goods and weight
+    existing = store.find_duplicate_request(
+        shipper_user_id=payload["shipper_user_id"],
+        origin=payload["origin"],
+        destination=payload["destination"],
+        goods=payload["goods"],
+        weight_tonnes=payload["weight_tonnes"],
+        status="pending",
+    )
+    if existing:
+        return {
+            "request_id": existing["id"],
+            "status": existing["status"],
+            "row": existing,
+            "duplicate": True,
+            "message": "A pending request with the same route and cargo already exists.",
+        }
+
     row = store.create_shipment_request(payload)
-    return {"request_id": row["id"], "status": row["status"], "row": row}
+    return {"request_id": row["id"], "status": row["status"], "row": row, "duplicate": False}
 
 
 class CreateTransporterOfferArgs(BaseModel):

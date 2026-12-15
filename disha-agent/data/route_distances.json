@@ -1,0 +1,16 @@
+{
+  "routes": [
+    {"origin_city": "bhubaneswar", "destination_city": "cuttack", "distance_km": 25.0},
+    {"origin_city": "cuttack", "destination_city": "bhubaneswar", "distance_km": 25.0},
+    {"origin_city": "gaya", "destination_city": "patna", "distance_km": 100.0},
+    {"origin_city": "jamshedpur", "destination_city": "kolkata", "distance_km": 260.0},
+    {"origin_city": "kolkata", "destination_city": "jamshedpur", "distance_km": 260.0},
+    {"origin_city": "kolkata", "destination_city": "ranchi", "distance_km": 290.0},
+    {"origin_city": "kolkata", "destination_city": "rourkela", "distance_km": 360.0},
+    {"origin_city": "patna", "destination_city": "gaya", "distance_km": 100.0},
+    {"origin_city": "ranchi", "destination_city": "kolkata", "distance_km": 290.0},
+    {"origin_city": "ranchi", "destination_city": "rourkela", "distance_km": 230.0},
+    {"origin_city": "rourkela", "destination_city": "kolkata", "distance_km": 360.0},
+    {"origin_city": "rourkela", "destination_city": "ranchi", "distance_km": 230.0}
+  ]
+}

@@ -111,6 +111,15 @@ class EventStore:
                 if deltas:
                     out["time_to_booking_confirmation_seconds"] = round(sum(deltas) / len(deltas), 1)
 
+            # Eligible trucks found: count of distinct trips matched per thread
+            search_rows = self._conn.execute(
+                "SELECT thread_id, COUNT(*) c FROM events "
+                "WHERE node IN ('rank','ls05_matchmaker') AND payload_summary LIKE '%candidates scored%' "
+                "GROUP BY thread_id"
+            ).fetchall()
+            total_candidates = sum(r["c"] for r in search_rows)
+            out["eligible_trucks_found"] = total_candidates if total_candidates else None
+
             # Request-to-match: delta between request-created event and first rank event per thread
             rows = self._conn.execute(
                 "SELECT thread_id, node, created_at FROM events "

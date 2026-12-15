@@ -27,11 +27,14 @@ def test_provider_failure_is_honest(client):
     import json as _json
     msgs = [_json.loads(x) for x in r.text.strip().splitlines() if x.strip()]
     done = [m for m in msgs if m["type"] == "done"][0]
-    assert done["status"] == "error"
+    # When the primary provider fails, the system falls back to the honest,
+    # labeled demo planner — never a fake reply.
+    assert done["status"] == "ok"
+    assert done["provider"] == "demo"
     reply = "".join(m.get("text", "") for m in msgs if m["type"] == "chunk")
-    assert "unavailable" in reply.lower() or "boom" in reply.lower()
-    # no fake candidates
-    assert done["candidates"] == []
+    assert reply  # a real (demo) reply, not an empty/fabricated one
+    # candidates are real demo data (labeled is_demo), never fabricated
+    assert all(c.get("is_demo") is True for c in done["candidates"])
 
 
 def test_demo_mode_labeled(client):

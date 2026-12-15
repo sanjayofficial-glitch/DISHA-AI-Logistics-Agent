@@ -7,6 +7,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY data/route_distances.json ./data/route_distances.json
 RUN mkdir -p data
 
 ENV PORT=8080

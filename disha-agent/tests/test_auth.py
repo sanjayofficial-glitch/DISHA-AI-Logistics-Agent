@@ -64,3 +64,42 @@ def test_endpoint_rejects_bad_token(client):
 def test_endpoint_accepts_valid_token(client):
     r = client.get("/threads", headers=auth_headers(demo_token()))
     assert r.status_code == 200
+
+
+def test_chat_missing_token_still_rejected(client):
+    r = client.post("/chat", json={"message": "hi"})
+    assert r.status_code == 401
+
+
+def test_chat_invalid_token_still_rejected(client):
+    r = client.post("/chat", json={"message": "Find trucks from Rourkela to Ranchi"},
+                    headers=auth_headers("invalid-token"))
+    assert r.status_code == 401
+
+
+def test_chat_bearer_none_is_anonymous_public_info_only(client):
+    import json
+    # Signed-out clients that stringify a missing token get public info
+    # only: no candidates, no pending action, no service search.
+    r = client.post("/chat", json={"message": "What does LoadSaathi do?"},
+                    headers={"Authorization": "Bearer None"})
+    assert r.status_code == 200
+    msgs = [json.loads(line) for line in r.text.strip().splitlines() if line.strip()]
+    done = [m for m in msgs if m["type"] == "done"][0]
+    reply = "".join(m.get("text", "") for m in msgs if m["type"] == "chunk")
+    assert done["authenticated"] is False
+    assert done["candidates"] == []
+    assert done["pending_action"] is None
+    assert done["approval_required"] is False
+    assert "LoadSaathi" in reply
+    assert "sign in" in reply.lower()
+
+
+def test_chat_valid_token_done_is_authenticated(client):
+    import json
+    r = client.post("/chat", json={"message": "hi"},
+                    headers=auth_headers(demo_token("chat-authenticated-01")))
+    assert r.status_code == 200
+    msgs = [json.loads(line) for line in r.text.strip().splitlines() if line.strip()]
+    done = [m for m in msgs if m["type"] == "done"][0]
+    assert done["authenticated"] is True

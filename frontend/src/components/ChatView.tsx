@@ -14,7 +14,8 @@ import {
 } from "../lib/api";
 import { useVoice } from "../hooks/useVoice";
 import { DemoBadge } from "./DemoBadge";
-import { Check, X, Mic, MicOff, Send, Volume2, VolumeX, Trash2 } from "lucide-react";
+import { ApprovalCard } from "./ui/ApprovalCard";
+import { Mic, MicOff, Send, Volume2, VolumeX, Trash2 } from "lucide-react";
 
 interface Msg {
   role: "user" | "assistant" | "system";
@@ -32,8 +33,14 @@ export function ChatView() {
   const [facts, setFacts] = useState<Fact[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const onTranscript = useCallback((text: string) => {
-    setInput((prev) => (prev ? `${prev} ${text}` : text));
+  const voiceCommittedRef = useRef("");
+  const onTranscript = useCallback((text: string, isFinal?: boolean) => {
+    if (isFinal) {
+      voiceCommittedRef.current = text;
+      setInput(text);
+    } else {
+      setInput(voiceCommittedRef.current ? `${voiceCommittedRef.current} ${text}` : text);
+    }
   }, []);
 
   const voice = useVoice(onTranscript);
@@ -130,10 +137,9 @@ export function ChatView() {
   }
 
   return (
-    <div className="grid lg:grid-cols-[1fr_300px] gap-6">
-      <div className="flex flex-col h-[calc(100vh-160px)] min-h-[480px] rounded-2xl border border-slate-800 bg-slate-900/60">
-        {/* header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+    <div className="grid lg:grid-cols-[1fr_360px] gap-6">
+      <div className="flex flex-col h-[calc(100vh-176px)] min-h-[520px] glass rounded-2xl">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/50 shrink-0">
           <div className="text-sm font-semibold flex items-center gap-2">
             Disha — chat
             <DemoBadge />
@@ -141,21 +147,21 @@ export function ChatView() {
           <div className="flex items-center gap-1">
             <button
               onClick={onRemember}
-              className="text-xs px-2 py-1 rounded-lg border border-slate-700 text-slate-300 hover:border-disha-600/50"
+              className="press flex items-center gap-2 text-xs px-3 py-2 min-h-[44px] rounded-lg border border-slate-700 text-slate-300 hover:border-disha-600/50 hover:text-slate-100"
               title="Save a fact to memory (explicit only)"
             >
               + Remember
             </button>
             <button
               onClick={loadFacts}
-              className="text-xs px-2 py-1 rounded-lg border border-slate-700 text-slate-300 hover:border-disha-600/50"
+              className="press flex items-center gap-2 text-xs px-3 py-2 min-h-[44px] rounded-lg border border-slate-700 text-slate-300 hover:border-disha-600/50 hover:text-slate-100"
               title="Refresh memory"
             >
               Memory ({facts.length})
             </button>
             <button
               onClick={voice.toggleMuted}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200"
+              className="press p-2.5 min-h-[44px] rounded-lg text-slate-400 hover:text-slate-200 hover:bg-white/5"
               title={voice.muted ? "Unmute voice replies" : "Mute voice replies"}
             >
               {voice.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
@@ -163,12 +169,11 @@ export function ChatView() {
           </div>
         </div>
 
-        {/* messages */}
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-4 scrollbar-hide">
           {messages.length === 0 && (
-            <div className="text-sm text-slate-400 space-y-2 pt-4">
+            <div className="text-sm text-slate-400 space-y-2 pt-4 text-balance">
               <p>Hi — I'm Disha, your freight coordinator. Try:</p>
-              <ul className="space-y-1 text-xs">
+              <ul className="space-y-1 text-xs text-slate-300">
                 <li>• “Rourkela se Ranchi, 8 ton industrial goods, kal”</li>
                 <li>• “Meri gaadi kal Ranchi se Kolkata jaa rahi hai, load milega?”</li>
                 <li>• “Create a request: from Rourkela to Ranchi, 8 tonnes, tomorrow”</li>
@@ -188,26 +193,44 @@ export function ChatView() {
           ))}
           {busy && (
             <div className="text-xs text-slate-500 flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-disha-500 animate-pulse" /> Disha is working…
+              <span className="w-2 h-2 rounded-full bg-disha-500 animate-pulse shadow-glow-amber" /> Disha is working…
             </div>
           )}
         </div>
 
-        {/* voice + input */}
-        <div className="border-t border-slate-800 p-3 space-y-2">
+        <div className="border-t border-slate-800/50 p-3 space-y-2 shrink-0">
           {voice.error && <div className="text-xs text-red-400">{voice.error}</div>}
           {voice.state === "listening" && (
             <div className="text-xs text-disha-500 flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-disha-500 animate-pulse" /> Listening… speak now
+              <div className="flex items-center gap-1 h-5">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div
+                    key={i}
+                    className="w-1.5 rounded-full bg-disha-500 animate-wave"
+                    style={{ animationDelay: `${i * 0.08}s`, animationDuration: `${1 + i * 0.4}s` }}
+                  />
+                ))}
+              </div>
+              Listening… speak now
+            </div>
+          )}
+          {voice.state === "speaking" && (
+            <div className="text-xs text-emerald-400 flex items-center gap-2">
+              <div className="flex items-center gap-1 h-5">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div key={i} className="w-1.5 rounded-full bg-emerald-400 animate-wave" style={{ animationDelay: `${i * 0.08}s` }} />
+                ))}
+              </div>
+              Speaking…
             </div>
           )}
           <div className="flex items-end gap-2">
             <button
               onClick={voice.state === "listening" ? voice.stopListening : voice.startListening}
               disabled={!voice.supported || busy}
-              className={`p-2.5 rounded-xl border transition-colors ${
+              className={`press p-2.5 min-h-[44px] rounded-xl transition-colors ${
                 voice.state === "listening"
-                  ? "bg-red-500/20 border-red-500/50 text-red-400"
+                  ? "bg-red-500/20 border-red-500/50 text-red-400 border"
                   : "border-slate-700 text-slate-300 hover:border-disha-600/50 disabled:opacity-40"
               }`}
               title={voice.supported ? "Speak to Disha (browser speech)" : "Voice not supported in this browser — typing works"}
@@ -230,7 +253,7 @@ export function ChatView() {
             <button
               onClick={() => send()}
               disabled={busy || !input.trim()}
-              className="p-2.5 rounded-xl bg-disha-600 hover:bg-disha-500 text-white disabled:opacity-40 transition-colors"
+              className="press p-2.5 min-h-[44px] rounded-lg bg-disha-600 hover:bg-disha-500 text-white disabled:opacity-40 transition-colors shadow-glow-amber"
             >
               <Send size={16} />
             </button>
@@ -241,27 +264,38 @@ export function ChatView() {
         </div>
       </div>
 
-      {/* memory panel */}
       <aside className="hidden lg:block">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sticky top-20">
+        <div className="glass rounded-2xl p-4 sticky top-20">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400 mb-3">My memory</h3>
-          {facts.length === 0 && <p className="text-xs text-slate-500">No facts saved. Say “remember that …” to add one.</p>}
-          <ul className="space-y-2">
-            {facts.map((f) => (
-              <li key={f.id} className="group flex items-start justify-between gap-2 text-xs text-slate-300 bg-slate-950 rounded-lg px-2.5 py-2">
-                <span>{f.text}</span>
-                <button
-                  onClick={async () => {
-                    await deleteFact(f.id);
-                    loadFacts();
-                  }}
-                  className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-red-400"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </li>
-            ))}
-          </ul>
+          {facts.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 text-xs text-slate-500 pt-6">
+              <svg className="h-10 text-slate-700" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M16 2c-6 0-10 4-10 10s4 12 10 12 10-12 10-12-4-10-10-10Z" />
+                <path d="M12 14q0 2 4 2t4-2" />
+                <circle cx="13.5" cy="27" r="1.5" fill="currentColor" opacity="0.5" />
+                <circle cx="16" cy="28" r="1.5" fill="currentColor" opacity="0.7" />
+                <circle cx="18.5" cy="27" r="1.5" fill="currentColor" opacity="0.5" />
+              </svg>
+              <p>No facts saved. Say “remember that …” to add one.</p>
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {facts.map((f) => (
+                <li key={f.id} className="group flex items-start justify-between gap-2 text-xs text-slate-300 bg-slate-950 rounded-lg px-2.5 py-2 lift">
+                  <span>{f.text}</span>
+                  <button
+                    onClick={async () => {
+                      await deleteFact(f.id);
+                      loadFacts();
+                    }}
+                    className="press opacity-0 group-hover:opacity-100 text-slate-500 hover:text-red-400 p-1"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </aside>
     </div>
@@ -317,7 +351,7 @@ function MessageRow({
   if (msg.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[80%] bg-disha-600/20 border border-disha-600/30 rounded-2xl rounded-br-md px-3.5 py-2.5 text-sm">
+        <div className="max-w-[80%] glass border-disha-500/30 bg-disha-500/10 rounded-2xl rounded-br-md px-3.5 py-2.5 text-sm lift">
           {msg.text}
         </div>
       </div>
@@ -330,7 +364,7 @@ function MessageRow({
   return (
     <div className="flex justify-start">
       <div className="max-w-[85%] space-y-2">
-        <div className="bg-slate-950 border border-slate-800 rounded-2xl rounded-bl-md px-3.5 py-2.5 text-sm whitespace-pre-wrap">
+        <div className="glass rounded-2xl rounded-bl-md px-3.5 py-2.5 text-sm whitespace-pre-wrap lift">
           {revealed || fullReply}
         </div>
 
@@ -352,10 +386,10 @@ function MessageRow({
         {msg.pendingAction && (
           <ApprovalCard
             action={msg.pendingAction}
-            threadId={done!.thread_id}
             busy={busy}
-            onApprove={onApprove}
-            onReject={onReject}
+            disabled={!done?.thread_id}
+            onApprove={() => done?.thread_id && onApprove(done.thread_id)}
+            onReject={() => done?.thread_id && onReject(done.thread_id)}
             onSpeak={onSpeak}
           />
         )}
@@ -370,77 +404,56 @@ function MessageRow({
 
 export function CandidateCard({ c }: { c: Candidate }) {
   const extra = c.extra as Record<string, any>;
+  const [bars, setBars] = useState<Record<string, number>>({});
+  const top = (c.total_score ?? 0) >= 0.8;
+
+  useEffect(() => {
+    const updated: Record<string, number> = { ...bars };
+    let changed = false;
+    for (const k of Object.keys(c.factors)) {
+      const target = c.factors[k].score * 100;
+      if (updated[k] !== target) {
+        updated[k] = target;
+        changed = true;
+      }
+    }
+    if (changed) setBars(updated);
+  }, [c.factors, bars]);
+
   return (
-    <div className="border border-slate-800 rounded-xl bg-slate-900/80 p-3">
+    <div className={`group relative glass rounded-xl p-3 lift ${top ? "ring-2 ring-amber-500/50 shadow-glow-amber" : ""}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="font-mono text-[11px] text-slate-400">{c.id}</div>
         <div className="text-sm font-bold text-disha-500">{c.total_score.toFixed(2)}</div>
+        {top && (
+          <span className="chip border-amber-500/40 bg-amber-500/10 text-amber-400">
+            Top match
+          </span>
+        )}
       </div>
       <div className="text-xs text-slate-300 mt-0.5">
         {c.origin_city} → {c.destination_city}
         {extra?.capacity_tonnes != null && <span className="text-slate-500"> · {extra.capacity_tonnes}t</span>}
         {extra?.price_per_tonne != null && <span className="text-slate-500"> · ₹{Number(extra.price_per_tonne).toLocaleString()}/t</span>}
       </div>
-      <div className="grid grid-cols-5 gap-1 mt-2">
-        {Object.entries(c.factors).map(([k, v]) => (
+      {extra?.compatibility != null && (
+        <div className="mt-2 flex items-center gap-1 text-[10px] text-emerald-400 font-mono">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Compatibility {String(extra.compatibility)}
+        </div>
+      )}
+      <div className="grid grid-cols-5 gap-1 mt-3">
+        {Object.keys(c.factors).map((k) => (
           <div key={k} className="text-center">
-            <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full bg-disha-500" style={{ width: `${v.score * 100}%` }} />
+            <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden">
+              <div className={`h-full bg-disha-500 origin-left transition-all duration-600 ease-out`} style={{ width: `${bars[k] ?? 0}%` }} />
             </div>
             <div className="text-[9px] text-slate-500 mt-1">{k}</div>
           </div>
         ))}
       </div>
-      <div className="text-[10px] text-slate-500 mt-2">{c.explanation}</div>
+      <div className="text-[10px] text-slate-500 mt-3 leading-snug">{c.explanation}</div>
     </div>
   );
 }
 
-export function ApprovalCard({
-  action,
-  threadId,
-  busy,
-  onApprove,
-  onReject,
-  onSpeak,
-}: {
-  action: PendingAction;
-  threadId: string;
-  busy: boolean;
-  onApprove: (tid: string) => void;
-  onReject: (tid: string) => void;
-  onSpeak: (text: string) => void;
-}) {
-  return (
-    <div className="border border-amber-500/40 bg-amber-500/5 rounded-xl p-3 space-y-2">
-      <div className="text-xs font-semibold text-amber-300 flex items-center gap-2">
-        <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-        Approval required — nothing has been written yet
-      </div>
-      <div className="text-sm text-slate-200">{action.summary}</div>
-      <div className="text-[10px] font-mono text-slate-500 break-all">action: {action.type} · {action.created_at}</div>
-      <div className="flex gap-2">
-        <button
-          disabled={busy}
-          onClick={() => onApprove(threadId)}
-          className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40"
-        >
-          <Check size={13} /> Approve
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => onReject(threadId)}
-          className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:border-red-500/60 hover:text-red-400 disabled:opacity-40"
-        >
-          <X size={13} /> Reject
-        </button>
-        <button
-          onClick={() => onSpeak(action.summary)}
-          className="text-xs px-2 py-1.5 rounded-lg border border-slate-700 text-slate-400 hover:text-slate-200"
-        >
-          <Volume2 size={13} />
-        </button>
-      </div>
-    </div>
-  );
-}
+

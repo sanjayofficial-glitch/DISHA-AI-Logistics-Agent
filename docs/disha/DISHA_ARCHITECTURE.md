@@ -1,13 +1,13 @@
 # DISHA Architecture
 
-**Date:** 2026-11-17 · **Branch:** `feature/disha-langgraph` · **Status:** implemented
+**Date:** 2026-12-03 · **Branch:** `feature/disha-langgraph` · **Status:** implemented
 
 ## 1. System at a glance
 
 | Component | Technology | Role |
 |---|---|---|
 | Backend agent | Python 3.11 + FastAPI + LangGraph (1.2.x) | Orchestration, approval gate, tools, memory |
-| LLM providers | Gemini REST (primary), Groq (fallback), deterministic demo planner | Language understanding (only when keys exist) |
+| LLM providers | Ollama (local, `http://localhost:11434`), OpenRouter (free tier), Groq, Gemini REST, deterministic demo planner | Language understanding, zero-cost options available |
 | Matching engine | Pure Python, deterministic | Route 35% · capacity 25% · price 20% · date 10% · reliability 10% |
 | Storage | SQLite demo store (local) ↔ Supabase PostgREST store (when configured) | Marketplace rows, memory, events, checkpoints |
 | Auth | JWT HS256, Clerk→Supabase contract | `sub` from verified token; per-user isolation |
@@ -17,21 +17,24 @@
 ## 2. Request flow (LangGraph)
 
 ```
-START → understand → discover → rank → coordinate → (interrupt before) execute → END
+START → supervisor → route_by_intent
+supervisor → LS-01 (shipper intake) → LS-03 (address normalization)
+  → LS-05 (matchmaker) → Cargo Compatibility → LS-04 (quote) → END   [find_truck/find_load]
+supervisor → LS-01 → LS-03 → LS-06 (booking confirmation) → coordinate → (interrupt before) execute → END   [confirm_request]
+supervisor → LS-01 → LS-03 → coordinate → (interrupt before) execute → END   [create_request/send_offer/accept_offer]
+supervisor → understand → END   [general chat/help/track/remember]
 ```
 
-- **understand** — provider (Gemini/Groq via REST, or demo planner) extracts structured
-  intent. Missing fields produce exactly one clarification and end the turn.
-  Explicit "remember that …" writes a memory fact (user-initiated only).
-- **discover** — read-only tools `search_trips` / `search_shipments` run against the
-  store with the caller's JWT. Search failures are reported honestly.
-- **rank** — deterministic engine scores candidates; per-factor explanations always
-  accompany results.
-- **coordinate** — for write intents (create request, send offer, accept offer,
-  confirm request) a `pending_action` is staged and `approval_required` is set.
-  The graph is compiled with `interrupt_before=["execute"]`.
-- **execute** — runs **only** after `POST /approve` resumes the thread; the JWT is
-  revalidated and the caller must own the thread (403 otherwise).
+- **supervisor** — classifies user intent (freight vs general chat) and routes to the appropriate agent chain.
+- **LS-01 Shipper Intake** — extracts structured shipment intent from natural language using Ollama (`complete_structured`) with demo planner fallback. Handles Hinglish phrases ("kal", "aaj", "parso"). Sets `state["intent"]`.
+- **LS-03 Address Normalization** — canonicalizes origin/destination city names using local `cities.json` fixture. Sets `normalized_origin`/`normalized_destination`.
+- **LS-05 Matchmaker** — searches trips/shipments, runs deterministic scorer (`rank_candidates`), generates LLM-enhanced match summary. Sets `candidates`, `match_summary`.
+- **Cargo Compatibility** — filters candidates by commodity compatibility matrix (STRICTLY BLOCKED removed, CONDITIONAL annotated). Sets `compatibility_check`.
+- **LS-04 Quote Agent** — estimates price for matched shipments using route distance, weight, and vehicle type. Sets `quote` (`estimated_price_inr`, `price_breakdown`, `confidence`).
+- **LS-06 Booking Confirmation** — validates booking rules (request_id present) for confirm_request intents, stages `pending_action` for approval gate. Sets `booking_validation`.
+- **coordinate** — for write intents, stages `pending_action` and sets `approval_required`. Compiled with `interrupt_before=["execute"]`.
+- **execute** — runs **only** after `POST /approve` resumes the thread; the JWT is revalidated and the caller must own the thread (403 otherwise).
+- **understand** — fallback for general chat/help/track/remember; provider extracts intent or demo planner responds.
 
 ## 3. Security boundaries
 
@@ -46,6 +49,11 @@ START → understand → discover → rank → coordinate → (interrupt before)
   `Authorization: Bearer <caller JWT>`.
 - Real provider failures surface as a clean 503/error state — never a fake reply.
   Demo mode is a separate, labeled operation mode (`provider: demo`, demo badge).
+- Provider failover chain (configured by `get_provider()` / `get_fallback_provider()`):
+  Gemini → Groq → OpenRouter → Ollama → Demo (last resort, never substitutes for a
+  failed real provider).
+- All agent nodes are read-only except `coordinate` and `execute`, which are gated
+  by the approval interrupt.
 
 ## 4. Honesty rules implemented
 
@@ -55,8 +63,22 @@ START → understand → discover → rank → coordinate → (interrupt before)
   "unavailable", never estimates.
 - No write happens without explicit approval; a rejected action writes nothing.
 - Cross-user access (threads, events, memory, approval) is rejected with 403/404.
+- Ollama provider never claims LLM execution when demo mode is active.
 
-## 5. Storage migration path
+## 5. State extensions (multi-agent)
+
+| Field | Agent | Purpose |
+|---|---|---|
+| `supervisor_route` | supervisor | Which route the supervisor chose (audit trail) |
+| `agent_chain` | all agents | List of agents that processed the request |
+| `normalized_origin` | LS-03 | Canonical origin city name |
+| `normalized_destination` | LS-03 | Canonical destination city name |
+| `match_summary` | LS-05 | LLM-generated match explanation |
+| `compatibility_check` | Cargo Compatibility | Commodity compatibility result |
+| `quote` | LS-04 | Price estimate (`estimated_price_inr`, `price_breakdown`, `confidence`) |
+| `booking_validation` | LS-06 | Booking rule validation result |
+
+## 6. Storage migration path
 
 SQLite (local demo) ↔ Supabase PostgreSQL: both implement the same
 `MarketplaceStore` interface; switching is a `.env` change (`SUPABASE_URL`,

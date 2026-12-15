@@ -1,0 +1,38 @@
+# DISHA backend — Render Blueprint (PREP ONLY, not deployed).
+# When you say "deploy", create a Web Service from this repo on Render and
+# paste the secret env values in the dashboard (sync: false = ask at setup).
+# Free plan notes: service sleeps when idle; SQLite demo data resets on
+# restart (seed reloads on startup). Verify current free terms at deploy time.
+services:
+  - type: web
+    name: disha-agent
+    runtime: docker
+    dockerfilePath: ./disha-agent/Dockerfile
+    dockerContext: ./disha-agent
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: CLERK_EXPECTED_ISSUER
+        sync: false
+      - key: CLERK_EXPECTED_AUDIENCE
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: GNANI_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false

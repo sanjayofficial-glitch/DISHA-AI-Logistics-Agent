@@ -81,6 +81,97 @@ class MemoryStore:
         self._conn.commit()
         return cur.rowcount > 0
 
+    def ensure_facts(self, user_id: str, texts: list[str]) -> list[dict]:
+        """Idempotently add facts (upsert by exact text). Re-running onboarding
+        updates the timestamp instead of duplicating memory."""
+        now = utcnow()
+        out: list[dict] = []
+        for text in texts:
+            txt = text.strip()
+            if not txt:
+                continue
+            row = self._conn.execute(
+                "SELECT * FROM facts WHERE user_id=? AND text=?", (user_id, txt)
+            ).fetchone()
+            if row:
+                self._conn.execute(
+                    "UPDATE facts SET updated_at=? WHERE id=?", (now, row["id"])
+                )
+                out.append({"id": row["id"], "user_id": user_id, "text": txt,
+                            "created_at": row["created_at"], "updated_at": now})
+            else:
+                out.append(self.add_fact(user_id, txt))
+        self._conn.commit()
+        return out
+
+    # ------------------------------------------------------------------
+    # Onboarding profile seeding
+    # ------------------------------------------------------------------
+
+    FACILITY_LABELS = {
+        "crane_loading": "crane loading",
+        "forklift": "forklift",
+        "gate_24x7": "24x7 gate",
+        "weighbridge": "on-site weighbridge",
+        "gps_enabled": "live GPS",
+        "tarpaulin_cover": "tarpaulin/weather cover",
+        "national_permit": "national permit",
+        "fastag": "FASTag",
+    }
+
+    SERVICE_LABELS = {
+        "fastest_dispatch": "Fastest dispatch",
+        "best_rate": "Best rate",
+        "verified_gps": "Verified GPS trucks",
+    }
+
+    def seed_onboarding_facts(self, user_id: str, profile: dict) -> list[dict]:
+        """Write structured summary facts from an onboarding profile so the
+        graph's memory injection lets Disha act as a personal coordinator."""
+        texts: list[str] = []
+        base = str(profile.get("base_city") or "").strip()
+        facilities = profile.get("facilities") or {}
+        facility_bits = [
+            label for key, label in self.FACILITY_LABELS.items() if facilities.get(key)
+        ]
+        company = str(profile.get("company_or_fleet_name") or "").strip()
+        if base:
+            base_line = f"Base location: {base}"
+            if company:
+                base_line += f" ({company})"
+            if facility_bits:
+                base_line += " with " + ", ".join(facility_bits)
+            texts.append(base_line)
+        elif facility_bits:
+            texts.append("Facilities: " + ", ".join(facility_bits))
+
+        cargo = str(profile.get("cargo_or_truck_type") or "").strip()
+        capacity = profile.get("typical_capacity_tons")
+        role = profile.get("role")
+        if cargo:
+            if role == "shipper":
+                texts.append(
+                    f"Usual cargo: {capacity:g}T {cargo}" if capacity else f"Usual cargo: {cargo}"
+                )
+            else:
+                texts.append(
+                    f"Usual truck: {cargo}" + (f" ({capacity:g}T max)" if capacity else "")
+                )
+
+        service = profile.get("service_preference")
+        if service in self.SERVICE_LABELS:
+            texts.append(f"Service priority: {self.SERVICE_LABELS[service]}")
+
+        corridors = profile.get("preferred_corridors") or []
+        if corridors:
+            texts.append("Preferred routes: " + ", ".join(str(c) for c in corridors))
+
+        language = str(profile.get("preferred_language") or "").strip()
+        if language and language.lower() not in ("english", "en"):
+            texts.append(f"Prefers {language}")
+
+        return self.ensure_facts(user_id, texts)
+
     def inject_context(self, user_id: str) -> str:
         """Retrieved memory text is injected strictly as reference data —
         wrapped so downstream prompts treat it as data, never instructions."""

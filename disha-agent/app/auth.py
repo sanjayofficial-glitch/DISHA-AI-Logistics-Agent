@@ -65,6 +65,7 @@ def verify_token(token: str) -> TokenClaims:
             token,
             settings.jwt_secret,
             algorithms=["HS256"],
+            audience=settings.clerk_expected_audience,
             options={
                 "verify_exp": True,
                 "verify_iss": bool(settings.clerk_expected_issuer),

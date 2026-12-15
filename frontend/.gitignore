@@ -1,0 +1,21 @@
+﻿# Environment
+.env
+.env.local
+.env.*.local
+
+# Output
+dist/
+build/
+
+# Dependencies
+node_modules/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

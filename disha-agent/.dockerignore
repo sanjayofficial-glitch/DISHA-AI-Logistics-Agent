@@ -1,7 +1,11 @@
+.env
 .venv/
 __pycache__/
-*.pyc
-.env
-data/
+*.py[cod]
 .pytest_cache/
-*.log
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/_sanity.db
+tests/
+verify_e2e.py

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { chat, approve, myRequests, MarketplaceRequest, ApiError } from "../lib/api";
+import { chat, approve, reject, myRequests, MarketplaceRequest, ApiError, PendingAction, OnboardingProfile } from "../lib/api";
 import { DemoBadge } from "./DemoBadge";
-import { Loader2, Send, CheckCircle2 } from "lucide-react";
+import { ApprovalCard } from "./ui/ApprovalCard";
+import { GlassCard } from "./ui/GlassCard";
+import { EmptyState } from "./ui/EmptyState";
+import { StatusPill } from "./ui/StatusPill";
+import { Loader2, Send, CheckCircle2, PackageSearch, MapPin, Sparkles } from "lucide-react";
 
 interface FormState {
   origin: string;
@@ -15,12 +19,29 @@ interface FormState {
 
 const EMPTY: FormState = { origin: "", destination: "", goods: "", weight: "", vehicle: "", date: "", budget: "" };
 
-export function ShipperPortal() {
-  const [form, setForm] = useState<FormState>(EMPTY);
+function formFromProfile(profile?: OnboardingProfile | null): FormState {
+  if (!profile) return EMPTY;
+  return {
+    ...EMPTY,
+    origin: profile.base_city || "",
+    goods: profile.cargo_or_truck_type || "",
+    weight: profile.typical_capacity_tons != null ? String(profile.typical_capacity_tons) : "",
+  };
+}
+
+export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null }) {
+  const [form, setForm] = useState<FormState>(() => formFromProfile(profile));
   const [requests, setRequests] = useState<MarketplaceRequest[]>([]);
   const [busy, setBusy] = useState(false);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [pendingThreadId, setPendingThreadId] = useState<string | null>(null);
+
+  // Pre-filter the portal with the onboarding defaults once they load.
+  useEffect(() => {
+    setForm((f) => (f === EMPTY ? formFromProfile(profile) : f));
+  }, [profile]);
 
   const refresh = useCallback(async () => {
     try {
@@ -49,9 +70,9 @@ export function ShipperPortal() {
     try {
       const { done } = await chat(msg);
       if (done.status === "approval_required" && done.pending_action) {
-        setStatusLine(`Approval required: ${done.pending_action.summary}`);
-        const res = await approve(done.thread_id);
-        setStatusLine(res.reply);
+        setStatusLine(`Approval required: ${done.pending_action.summary}. Nothing written yet — click Approve to confirm.`);
+        setPendingAction(done.pending_action);
+        setPendingThreadId(done.thread_id);
       } else if (done.status === "needs_input") {
         setStatusLine(`Disha needs more detail: ${done.reply ?? ""}`);
       } else {
@@ -72,14 +93,49 @@ export function ShipperPortal() {
     }
   }
 
+  async function onApprove(threadId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await approve(threadId);
+      setStatusLine(res.reply);
+      setPendingAction(null);
+      setPendingThreadId(null);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "approval failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onReject(threadId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await reject(threadId);
+      setStatusLine(res.reply);
+      setPendingAction(null);
+      setPendingThreadId(null);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "rejection failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirmRequest(id: string) {
     setBusy(true);
     setError(null);
     try {
       const { done } = await chat(`confirm request ${id}`);
       if (done.status === "approval_required" && done.pending_action) {
-        const res = await approve(done.thread_id);
-        setStatusLine(res.reply);
+        setStatusLine(`Approval required: ${done.pending_action.summary}. Nothing written yet — click Approve to confirm.`);
+        setPendingAction(done.pending_action);
+        setPendingThreadId(done.thread_id);
+      } else {
+        setStatusLine(done.reply ?? "Request confirmed.");
       }
       await refresh();
     } catch (e) {
@@ -94,12 +150,58 @@ export function ShipperPortal() {
 
   return (
     <div className="grid lg:grid-cols-[420px_1fr] gap-6">
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-4 h-fit">
+      <GlassCard className="p-5 space-y-4 h-fit">
         <div className="flex items-center gap-2">
-          <h1 className="text-lg font-bold">Shipper Portal</h1>
+          <h1 className="text-lg font-bold text-slate-50">Shipper Portal</h1>
           <DemoBadge />
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        {profile && (
+          <div className="rounded-xl border border-disha-600/25 bg-disha-600/10 px-3 py-2.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-disha-300">
+              <Sparkles size={12} />
+              Disha is using your profile
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-300">
+              {profile.base_city && (
+                <span className="chip border-slate-600/50 bg-slate-800/60 text-slate-300">
+                  <MapPin size={10} /> {profile.base_city}
+                </span>
+              )}
+              {profile.cargo_or_truck_type && (
+                <span className="chip border-slate-600/50 bg-slate-800/60 text-slate-300">
+                  {profile.cargo_or_truck_type}
+                </span>
+              )}
+              {profile.typical_capacity_tons != null && (
+                <span className="chip border-slate-600/50 bg-slate-800/60 text-slate-300">
+                  {profile.typical_capacity_tons}T typical
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+        {profile && profile.preferred_corridors.length > 0 && (
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1.5">Frequent destinations</div>
+            <div className="flex flex-wrap gap-1.5">
+              {profile.preferred_corridors.map((city) => (
+                <button
+                  key={city}
+                  type="button"
+                  onClick={() => set("destination", city)}
+                  className={`chip min-h-[26px] border transition-colors ${
+                    form.destination === city
+                      ? "border-disha-600/60 bg-disha-600/20 text-disha-300"
+                      : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {city}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs text-slate-400">
             Pickup city
             <input className={inputCls} value={form.origin} onChange={(e) => set("origin", e.target.value)} placeholder="Rourkela" />
@@ -113,7 +215,7 @@ export function ShipperPortal() {
           Goods description
           <input className={inputCls} value={form.goods} onChange={(e) => set("goods", e.target.value)} placeholder="Industrial goods" />
         </label>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs text-slate-400">
             Weight (tonnes)
             <input className={inputCls} type="number" value={form.weight} onChange={(e) => set("weight", e.target.value)} placeholder="8" />
@@ -128,7 +230,7 @@ export function ShipperPortal() {
             </select>
           </label>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs text-slate-400">
             Pickup date
             <input className={inputCls} type="date" value={form.date} onChange={(e) => set("date", e.target.value)} />
@@ -140,25 +242,40 @@ export function ShipperPortal() {
         </div>
         {error && <div className="text-xs text-red-400">{error}</div>}
         {statusLine && <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">{statusLine}</div>}
+        {pendingAction && (
+          <ApprovalCard
+            action={pendingAction}
+            busy={busy}
+            disabled={!pendingThreadId}
+            onApprove={() => pendingThreadId && onApprove(pendingThreadId)}
+            onReject={() => pendingThreadId && onReject(pendingThreadId)}
+          />
+        )}
         <button
           onClick={submit}
           disabled={busy || !form.origin || !form.destination || !form.weight}
-          className="w-full flex items-center justify-center gap-2 bg-disha-600 hover:bg-disha-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-40 transition-colors"
+          className="press w-full flex items-center justify-center gap-2 bg-disha-600 hover:bg-disha-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-40 transition-colors min-h-[44px] shadow-glow-amber"
         >
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
           Find my truck
         </button>
-      </section>
+      </GlassCard>
 
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+      <GlassCard className="p-5">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400 mb-3">My requests</h2>
-        {requests.length === 0 && <div className="text-sm text-slate-500">No requests yet.</div>}
+        {requests.length === 0 && (
+          <EmptyState
+            icon={<PackageSearch size={22} />}
+            title="No requests yet"
+            description="Create one in the form above or via Disha Chat."
+          />
+        )}
         <div className="space-y-3">
           {requests.map((r) => (
-            <div key={r.id} className="rounded-xl bg-slate-950 border border-slate-800 p-4">
+            <div key={r.id} className="group glass rounded-xl border-b-0 p-4 lift hover:border-white/20">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-sm font-semibold">
+                  <div className="text-sm font-semibold text-slate-100">
                     {r.origin_city} → {r.destination_city}
                   </div>
                   <div className="text-xs text-slate-400 mt-0.5">
@@ -169,20 +286,12 @@ export function ShipperPortal() {
                   <div className="text-[10px] font-mono text-slate-500 mt-1">{r.id}</div>
                 </div>
                 <div className="flex flex-col items-end gap-2">
-                  <span
-                    className={`text-[10px] uppercase tracking-wide rounded-md px-2 py-0.5 border ${
-                      r.status === "confirmed"
-                        ? "text-emerald-300 border-emerald-500/40 bg-emerald-500/10"
-                        : "text-amber-300 border-amber-500/40 bg-amber-500/10"
-                    }`}
-                  >
-                    {r.status}
-                  </span>
+                  <StatusPill status={r.status} />
                   {r.status === "pending" && (
                     <button
                       onClick={() => confirmRequest(r.id)}
                       disabled={busy}
-                      className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-600/40 text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-40"
+                      className="press flex items-center gap-1 text-xs px-2.5 py-1.5 min-h-[44px] rounded-lg bg-emerald-600/20 border border-emerald-600/40 text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-40"
                     >
                       <CheckCircle2 size={13} /> Confirm booking
                     </button>
@@ -195,7 +304,7 @@ export function ShipperPortal() {
             </div>
           ))}
         </div>
-      </section>
+      </GlassCard>
     </div>
   );
 }

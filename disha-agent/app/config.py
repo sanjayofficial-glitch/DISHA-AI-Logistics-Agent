@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,11 +25,40 @@ class Settings(BaseSettings):
     environment: Literal["development", "test", "production"] = "development"
     log_level: str = "INFO"
 
-    # --- LLM providers (keys optional; demo mode when both absent) --------
+    # --- LLM providers (keys optional; demo mode when all absent) --------
+    # Gnani.ai Evon (optional; OpenAI-compatible chat completions). Only
+    # used when GNANI_API_KEY is set; GNANI_BASE_URL is configurable.
+    gnani_api_key: str | None = None
+    gnani_base_url: str = "https://api.gnani.ai/v1"
+    gnani_model: str = "evon"
+    # Gnani speech endpoints (Prisma STT / Timbre TTS on api.vachana.ai,
+    # X-API-Key-ID auth with the same GNANI_API_KEY). Defaults are the
+    # documented REST endpoints; override only for a private deployment.
+    # With no key set these providers stay out of the waterfall entirely.
+    gnani_stt_url: str = "https://api.vachana.ai/stt/v3"
+    gnani_tts_url: str = "https://api.vachana.ai/api/v1/tts/inference"
+
+    # --- Sarvam AI (optional; STT + TTS) ----------------------------------
+    sarvam_api_key: str | None = None
+    sarvam_stt_url: str = "https://api.sarvam.ai/speech-to-text"
+    sarvam_tts_url: str = "https://api.sarvam.ai/text-to-speech"
+
+    # --- Configurable provider selection ----------------------------------
+    stt_primary_provider: str | None = None
+    tts_primary_provider: str | None = None
+
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.0-flash"
     groq_api_key: str | None = None
     groq_model: str = "llama-3.3-70b-versatile"
+    openrouter_api_key: str | None = None
+    openrouter_model: str = "meta-llama/llama-3.1-8b-instruct:free"
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    # --- Ollama — local LLM inference (zero cost, no API key) -------------
+    ollama_api_base: str = "http://localhost:11434"
+    ollama_model: str = "llama3.2:1b"
+    ollama_timeout_s: float = 30.0
 
     # --- Supabase (optional; SQLite demo store when absent) ---------------
     supabase_url: str | None = None
@@ -47,6 +77,8 @@ class Settings(BaseSettings):
     allowed_origins: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
         "http://localhost:4173",
     ]
 
@@ -67,6 +99,21 @@ class Settings(BaseSettings):
     provider_timeout_s: float = 20.0
     provider_retries: int = 1
 
+    @model_validator(mode="after")
+    def _production_requires_real_secret(self) -> "Settings":
+        """Fail closed in production: a public deployment must never fall
+        back to the hardcoded dev JWT secret or mint demo tokens. Local
+        development (development/test) keeps the labeled demo behavior."""
+        if self.environment == "production":
+            if not (self.supabase_jwt_secret or "").strip():
+                raise ValueError(
+                    "ENVIRONMENT=production requires SUPABASE_JWT_SECRET. "
+                    "Copy the Clerk->Supabase signing secret from the "
+                    "LoadSaathi Supabase project into the host secret store; "
+                    "never commit it."
+                )
+        return self
+
     @property
     def demo_mode(self) -> bool:
         """True when no real LLM provider is configured.
@@ -75,20 +122,31 @@ class Settings(BaseSettings):
         real key IS configured, provider failures surface as honest 503s —
         never a fake reply.
         """
-        return not (self.gemini_api_key or self.groq_api_key)
+        return not (
+            self.gnani_api_key
+            or self.gemini_api_key
+            or self.groq_api_key
+            or self.openrouter_api_key
+        )
 
     @property
     def jwt_secret(self) -> str:
         if self.supabase_jwt_secret:
             return self.supabase_jwt_secret
+        if self.environment == "production":
+            # Unreachable when settings are built through the validator, kept
+            # as defense in depth so no code path can use the dev secret.
+            raise RuntimeError("production requires SUPABASE_JWT_SECRET")
         # Dev-only fallback (never used in production). 40+ bytes for HS256.
         return "disha-dev-only-secret-not-for-production-0123456789abcdef"
 
     @property
     def demo_login_enabled(self) -> bool:
-        """POST /auth/demo-login is only reachable when no real Supabase JWT
-        secret has been configured (i.e. demo mode)."""
-        return self.supabase_jwt_secret is None
+        """POST /auth/demo-login is only reachable in local demo mode: no
+        real Supabase JWT secret configured AND not production. The
+        environment check is load bearing: a production deploy that forgot
+        the secret must fail closed, not mint public demo tokens."""
+        return self.supabase_jwt_secret is None and self.environment != "production"
 
 
 settings = Settings()

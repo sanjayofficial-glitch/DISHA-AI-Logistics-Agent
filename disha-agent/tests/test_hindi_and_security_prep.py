@@ -1,0 +1,115 @@
+"""Deployment-prep regression tests.
+
+Covers the pre-deploy hardening done before any API key is connected:
+1. Production settings fail closed (no dev-secret fallback, no demo login).
+2. The raw JWT never enters LangGraph state (checkpoints persist state).
+3. Hindi/Hinglish chat gets Hinglish replies while English stays English.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+from app.providers.demo import DemoProvider
+from .conftest import auth_headers, demo_token
+
+
+# ---------------------------------------------------------------------------
+# Production fail-closed config
+# ---------------------------------------------------------------------------
+def test_production_requires_supabase_jwt_secret():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, environment="production")
+
+
+def test_production_with_secret_disables_demo_login():
+    s = Settings(
+        _env_file=None,
+        environment="production",
+        supabase_jwt_secret="x" * 40,
+    )
+    assert s.demo_login_enabled is False
+    assert s.jwt_secret == "x" * 40
+
+
+def test_development_demo_login_still_enabled():
+    s = Settings(_env_file=None, environment="development")
+    assert s.demo_login_enabled is True
+
+
+# ---------------------------------------------------------------------------
+# JWT never persisted in graph state
+# ---------------------------------------------------------------------------
+def _chat_done_payload(client, message, user_id="demo-shipper-01", lang=None):
+    body = {"message": message}
+    if lang:
+        body["lang"] = lang
+    r = client.post("/chat", json=body, headers=auth_headers(demo_token(user_id)))
+    assert r.status_code == 200, r.text
+    done = None
+    reply_text = ""
+    for line in r.text.strip().splitlines():
+        obj = json.loads(line)
+        if obj.get("type") == "chunk":
+            reply_text += obj.get("text", "")
+        elif obj.get("type") == "done":
+            done = obj
+    assert done is not None
+    return done, reply_text
+
+
+def test_token_not_stored_in_checkpoint_state(client):
+    done, _ = _chat_done_payload(
+        client, "Find a truck from Rourkela to Ranchi, 8 tonnes")
+    thread_id = done["thread_id"]
+
+    from app.service import service
+
+    state = service._ensure_graph().get_state({"configurable": {"thread_id": thread_id}})
+    assert state and state.values
+    assert "token" not in state.values
+
+
+# ---------------------------------------------------------------------------
+# Hindi replies
+# ---------------------------------------------------------------------------
+def test_hindi_chat_reply_is_hinglish(client):
+    done, reply_text = _chat_done_payload(
+        client,
+        "Mujhe Rourkela se Ranchi truck chahiye, 8 tonne ispat, kal",
+        user_id="demo-shipper-hi",
+        lang="hi",
+    )
+    assert done["status"] == "ok"
+    assert "sabse achhe match wale truck" in reply_text
+
+
+def test_english_chat_reply_stays_english(client):
+    done, reply_text = _chat_done_payload(
+        client,
+        "Find a truck from Rourkela to Ranchi, 8 tonnes steel, tomorrow",
+        user_id="demo-shipper-en",
+        lang="en",
+    )
+    assert done["status"] == "ok"
+    assert "best matching trucks" in reply_text
+
+
+def test_demo_provider_hindi_help_reply():
+    text = DemoProvider().complete("system", "kya kar sakte ho, batao")
+    assert "Namaste" in text
+    assert "DISHA" in text
+
+
+def test_anonymous_chat_hindi_public_reply(client):
+    r = client.post(
+        "/chat",
+        json={"message": "mujhe truck chahiye", "lang": "hi"},
+        headers={"Authorization": "Bearer None"},
+    )
+    assert r.status_code == 200
+    assert "Namaste" in r.text
+    assert "sign in" in r.text

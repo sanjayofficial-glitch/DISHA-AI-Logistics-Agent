@@ -27,9 +27,13 @@ Sign in with a demo account (Demo Shipper 01 / Demo Transporter 01).
 
 - `disha-agent/` — FastAPI backend, LangGraph workflow with a human approval gate
   before every write, deterministic matching engine (route 35% · capacity 25% ·
-  price 20% · date 10% · reliability 10%), per-user memory, events store, tools.
-- `frontend/` — Disha chat view (with browser voice), Command Center (live
-  pipeline, activity feed, measured metrics), Shipper and Trucker portals.
+  price 20% · date 10% · reliability 10%), per-user memory, events store, tools,
+  and a voice intake API (guided or free-form spoken requests → structured rows).
+- `frontend/` — Disha chat view (with browser voice), **Voice Mode** (hands-free
+  spoken request building in English or Hindi/Hinglish: Disha asks one field at
+  a time, reads the summary back, posts on your "yes", and lets truckers speak
+  an offer on a found load), Command Center (live pipeline, activity feed,
+  measured metrics), Shipper and Trucker portals.
 - `docs/disha/` — architecture, implementation plan, risk register, security,
   test and QA reports, deployment guide, and the competition recording storyboard.
 

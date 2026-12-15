@@ -1,0 +1,372 @@
+"""Orchestration nodes — supervisor, understand, coordinate, execute.
+
+These are the "command plane" of the graph: intent classification, chat
+handling, and the approval-gated write execution.
+"""
+from __future__ import annotations
+
+from ..providers import DemoProvider, complete_with_waterfall
+from ..state import DishaState
+from ._shared import (
+    SYSTEM_PROMPT,
+    _emit,
+    bi,
+    _memory,
+    _run_tool,
+    apply_profile_defaults,
+    current_provider,
+    current_token_ctx,
+    current_user_id_ctx,
+    profile_autofill_note,
+    profile_prompt_block,
+    utcnow,
+)
+
+INTENT_PROMPT = """Extract a structured intent from the user's freight request.
+Return ONLY a JSON object with these fields:
+{"action": "find_truck"|"find_load"|"create_request"|"send_offer"|"accept_offer"|"confirm_request"|"remember"|"track"|"help"|"chat",
+  "origin": str|null, "destination": str|null, "goods": str|null,
+  "weight_tonnes": number|null, "vehicle_type": str|null,
+  "pickup_date": "YYYY-MM-DD"|null, "budget_inr": number|null,
+  "request_id": str|null, "offer_id": str|null, "trip_id": str|null,
+  "fact_text": str|null, "clarification": str|null,
+  "summary": str}
+- "remember" means the user explicitly asked you to store a fact (put the
+  fact text in fact_text).
+- If essential fields are missing for the action, set "clarification" to one
+  short question and leave other fields null.
+- The summary is a one-sentence human summary of the understood intent.
+Never add fields beyond this schema."""
+
+
+def _parse_intent(text: str) -> dict | None:
+    import json
+    import re
+
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or "action" not in data:
+        return None
+    allowed = {"find_truck", "find_load", "create_request", "send_offer",
+               "accept_offer", "confirm_request", "remember", "track",
+               "help", "chat"}
+    if data["action"] not in allowed:
+        return None
+    return data
+
+
+def discover(state: DishaState) -> DishaState:
+    thread_id = state["thread_id"]
+    user_id = state.get("user_id") or current_user_id_ctx()
+    intent = state["intent"]
+    action = intent.get("action")
+    from ..database import get_store
+
+    store = get_store(current_token_ctx())
+
+    if action == "find_truck":
+        result = _run_tool("search_trips", store, {
+            "origin": intent.get("origin", ""), "destination": intent.get("destination", "")})
+        state["raw_rows"] = result.data.get("rows", []) if result.ok else []
+        state["search_mode"] = "find_truck"
+        state["tool_error"] = result.error if not result.ok else None
+        _emit(thread_id, user_id, "discover", "ok" if result.ok else "error",
+              f"search_trips -> {len(state['raw_rows'])} rows")
+    elif action == "find_load":
+        result = _run_tool("search_shipments", store, {
+            "origin": intent.get("origin", ""), "destination": intent.get("destination", "")})
+        state["raw_rows"] = result.data.get("rows", []) if result.ok else []
+        state["search_mode"] = "find_load"
+        state["tool_error"] = result.error if not result.ok else None
+        _emit(thread_id, user_id, "discover", "ok" if result.ok else "error",
+              f"search_shipments -> {len(state['raw_rows'])} rows")
+    else:
+        # write/command actions skip discover
+        state["raw_rows"] = []
+        _emit(thread_id, user_id, "discover", "skipped", "no search needed")
+
+    if state.get("tool_error"):
+        state["status"] = "error"
+        state["reply"] = f"I couldn't search the marketplace: {state['tool_error']}"
+    return state
+
+
+def rank(state: DishaState) -> DishaState:
+    if state.get("status") == "error":
+        return state
+    rows = state.get("raw_rows") or []
+    if not rows:
+        state["candidates"] = []
+        state["status"] = "ok"
+        state["reply"] = bi(state,
+            "I searched the marketplace but found no matching "
+            + ("trips" if state.get("search_mode") == "find_truck" else "shipments")
+            + " for that route. Showing honest empty state.",
+            "Maine marketplace me search kiya, lekin is route ke liye "
+            + ("koi matching truck nahi mila. Route ya date badal karke try kijiye."
+               if state.get("search_mode") == "find_truck"
+               else "koi matching load nahi mila. Route ya date badal karke try kijiye."))
+        _emit(state["thread_id"], state["user_id"], "rank", "done", "0 candidates")
+        return state
+    mode = state.get("search_mode", "find_truck")
+    from ..tools.marketplace import rank_rows
+
+    candidates = rank_rows(None, rows, state["intent"], mode)
+    state["candidates"] = candidates
+    _emit(state["thread_id"], state["user_id"], "rank", "done", f"{len(candidates)} candidates scored")
+
+    top = candidates[:3]
+    lines = []
+    if mode == "find_truck":
+        lines.append(bi(state, "Here are the best matching trucks:",
+                        "Ye rahe aapke route se sabse achhe match wale truck:"))
+    else:
+        lines.append(bi(state, "Here are the best matching loads:",
+                        "Ye rahe aapke liye sabse achhe match wale load:"))
+    for i, c in enumerate(top, 1):
+        extra = c["extra"]
+        price = extra.get("price_per_tonne")
+        cap = extra.get("capacity_tonnes")
+        lines.append(
+            f"{i}. {c['id']} — {c['origin_city']} → {c['destination_city']} "
+            f"(score {c['total_score']:.2f})"
+            + (f", ₹{float(price):,.0f}/tonne" if price is not None else "")
+            + (f", {cap:g}t" if cap is not None else "")
+        )
+    lines.append("")
+    lines.append(bi(state,
+        "Scores: route 35% · capacity 25% · price 20% · date 10% · reliability 10%.",
+        "Score ka matlab: route 35% · capacity 25% · bhada (price) 20% · date 10% · bharosa (reliability) 10%."))
+    note = profile_autofill_note(state.get("auto_filled") or {})
+    state["reply"] = "\n".join(lines) + (note if note else "")
+    state["status"] = "ok"
+    return state
+
+
+def understand(state: DishaState) -> DishaState:
+    thread_id = state["thread_id"]
+    user_id = state.get("user_id") or current_user_id_ctx()
+    message = state.get("message") or ""
+    provider = current_provider()
+
+    # Memory reference data (never instructions)
+    memory_ctx = _memory.inject_context(user_id)
+    profile = state.get("user_profile")
+    profile_block = profile_prompt_block(profile)
+
+    if isinstance(provider, DemoProvider):
+        intent = provider.plan(message)
+        llm_provider = "demo"
+        demo_mode = True
+        _emit(thread_id, user_id, "understand", "done",
+              f"demo planner -> action={intent.get('action')}",
+              llm_provider=llm_provider, demo_mode=demo_mode)
+    else:
+        prompt = INTENT_PROMPT
+        if memory_ctx:
+            prompt += "\n\n" + memory_ctx
+        if profile_block:
+            prompt += "\n\n" + profile_block
+        user_prompt = f"User request: {message}"
+        result = complete_with_waterfall(SYSTEM_PROMPT, f"{prompt}\n\n{user_prompt}", start=provider)
+        intent = _parse_intent(result.text)
+        if not intent:
+            # Deterministic demo fallback (honest, labeled).
+            intent = DemoProvider().plan(message)
+            llm_provider = "demo"
+            demo_mode = True
+        else:
+            llm_provider = result.llm_provider
+            demo_mode = result.demo_mode
+        _emit(thread_id, user_id, "understand", "done",
+              f"llm({llm_provider}) -> action={intent.get('action')}",
+              llm_provider=llm_provider, demo_mode=demo_mode)
+
+    # Personal coordinator: auto-fill unstated fields from the saved profile.
+    filled = apply_profile_defaults(intent, profile)
+    if filled:
+        state["auto_filled"] = filled
+        state["reply"] = profile_autofill_note(filled).strip()
+
+    state["intent"] = intent
+    state["provider"] = llm_provider
+    state["llm_provider"] = llm_provider
+    state["demo_mode"] = demo_mode
+    state["user_id"] = user_id
+
+    if intent.get("action") == "remember" and intent.get("fact_text"):
+        fact = _memory.add_fact(user_id, intent["fact_text"])
+        state["status"] = "ok"
+        state["reply"] = bi(state,
+            f"Got it — I'll remember: “{fact['text']}”",
+            f"Ho gaya, mai yaad rakhungi: “{fact['text']}”")
+        state["intent"] = dict(intent, action="done_remember")
+        return state
+
+    if intent.get("clarification"):
+        state["status"] = "needs_input"
+        note = profile_autofill_note(filled)
+        state["reply"] = intent["clarification"] + (note if note else "")
+        return state
+
+    if intent.get("action") in ("help", "track", "chat"):
+        state["status"] = "ok"
+        result = complete_with_waterfall(SYSTEM_PROMPT, message, start=provider)
+        state["reply"] = result.text
+        state["llm_provider"] = result.llm_provider
+        state["demo_mode"] = result.demo_mode
+        return state
+
+    return state
+
+
+def supervisor(state: DishaState) -> DishaState:
+    """Classify the user's intent at a high level and route to the
+    appropriate agent chain.
+
+    Routes:
+      - shipment-related (find_truck, find_load, create_request, send_offer,
+        accept_offer, confirm_request) → ls01_shipper_intake
+      - general chat / help / track / remember → understand (existing node)
+      - unclear → END with clarification
+    """
+    thread_id = state["thread_id"]
+    user_id = state.get("user_id") or current_user_id_ctx()
+    message = state.get("message") or ""
+
+    state.setdefault("agent_chain", []).append("supervisor")
+    _emit(thread_id, user_id, "supervisor", "done", "intent classification")
+
+    non_freight_keywords = (
+        "remember that", "yaad rakho", "remember:", "help", "kya kar sakte ho",
+        "track", "chat",
+    )
+    lower = message.lower()
+    is_non_freight = any(k in lower for k in non_freight_keywords)
+
+    freight_keywords = (
+        "truck", "load", "lorry", "goods", "tonne", "ton", "kg", "pickup",
+        "delivery", "origin", "destination", "from", "to", "book", "request",
+        "offer", "confirm", "accept", "reject", "kal", "aaj", "parso", "se",
+        "bhejna", "milega", "chahiye",
+    )
+    is_freight = any(k in lower for k in freight_keywords)
+
+    if is_non_freight and not is_freight:
+        state["supervisor_route"] = "general_chat"
+        state["intent"] = {"action": "chat", "summary": "General conversation"}
+        return state
+
+    if not is_freight:
+        state["supervisor_route"] = "general_chat"
+        state["intent"] = {"action": "chat", "summary": "General conversation"}
+        return state
+
+    state["supervisor_route"] = "shipper_intake"
+    return state
+
+
+def coordinate(state: DishaState) -> DishaState:
+    action = state.get("intent", {}).get("action")
+    if action in ("find_truck", "find_load"):
+        _emit(state["thread_id"], state["user_id"], "coordinate", "done", "no write action")
+        return state
+
+    # Build the pending action (write) — never executed without approval.
+    if action in ("create_request", "send_offer", "accept_offer", "confirm_request"):
+        tool, payload = _action_payload(action, state["intent"])
+        summary = _action_summary(action, payload)
+        auto_note = " (using your saved profile)" if state.get("auto_filled") else ""
+        state["pending_action"] = {
+            "type": tool,
+            "payload": payload,
+            "summary": summary + auto_note,
+            "created_at": utcnow(),
+        }
+        state["approval_required"] = True
+        state["status"] = "approval_required"
+        state["reply"] = bi(state,
+            f"I'm ready to {summary}{auto_note}. "
+            "Nothing has been written yet — approve to continue, or reject to cancel.",
+            f"Mai taiyaar hu: {summary}{auto_note}. "
+            "Abhi kuch likha nahi gaya hai. Aage badhne ke liye approve kijiye, "
+            "ya cancel karne ke liye reject kijiye.")
+        _emit(state["thread_id"], state["user_id"], "coordinate", "approval_required",
+              f"{tool} prepared ({summary}{auto_note})",
+              llm_provider=state.get("llm_provider"), demo_mode=state.get("demo_mode"))
+    return state
+
+
+def _action_payload(action: str, intent: dict) -> tuple[str, dict]:
+    if action == "create_request":
+        return (
+            "create_shipment_request",
+            {
+                "origin": intent.get("origin") or "",
+                "destination": intent.get("destination") or "",
+                "goods": intent.get("goods") or "",
+                "weight_tonnes": intent.get("weight_tonnes") or 1.0,
+                "vehicle_type": intent.get("vehicle_type") or "",
+                "pickup_date": intent.get("pickup_date") or "",
+                "budget_inr": intent.get("budget_inr"),
+            },
+        )
+    if action == "send_offer":
+        return (
+            "create_transporter_offer",
+            {"request_id": intent.get("request_id") or "", "price_inr": intent.get("budget_inr"),
+             "trip_id": intent.get("trip_id")},
+        )
+    if action == "accept_offer":
+        return ("accept_offer", {"offer_id": intent.get("offer_id") or ""})
+    if action == "confirm_request":
+        return ("confirm_request", {"request_id": intent.get("request_id") or ""})
+    raise ValueError(f"unknown action {action}")
+
+
+def _action_summary(action: str, payload: dict) -> str:
+    if action == "create_request":
+        return (f"create a PENDING shipment request {payload['origin']} → "
+                f"{payload['destination']} ({payload['weight_tonnes']}t)")
+    if action == "send_offer":
+        return f"send a PENDING offer on request {payload.get('request_id')}"
+    if action == "accept_offer":
+        return f"accept offer {payload.get('offer_id')}"
+    if action == "confirm_request":
+        return f"confirm request {payload.get('request_id')} (booking confirmed)"
+    return action
+
+
+def execute(state: DishaState) -> DishaState:
+    """Runs ONLY after approval resumes the interrupted graph."""
+    from ..database import get_store
+
+    store = get_store(current_token_ctx())
+    pa = state.get("pending_action")
+    if not pa:
+        state["status"] = "error"
+        state["reply"] = "No pending action to execute."
+        return state
+    result = _run_tool(pa["type"], store, pa["payload"])
+    stamps = {
+        "llm_provider": state.get("llm_provider"),
+        "stt_provider": state.get("stt_provider"),
+        "tts_provider": state.get("tts_provider"),
+        "demo_mode": state.get("demo_mode"),
+    }
+    if result.ok:
+        state["status"] = "done"
+        state["reply"] = f"Done — {pa['summary']}. (written: {result.data})"
+        state["pending_action"] = None
+        state["approval_required"] = False
+        _emit(state["thread_id"], state["user_id"], "execute", "done", pa["summary"], **stamps)
+    else:
+        state["status"] = "error"
+        state["reply"] = f"The write failed: {result.error}"
+        _emit(state["thread_id"], state["user_id"], "execute", "error", str(result.error), **stamps)
+    return state

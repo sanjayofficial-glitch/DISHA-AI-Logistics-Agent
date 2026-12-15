@@ -39,19 +39,30 @@ LOCATIONS = {
     "bokaro": "Bokaro",
     "balasore": "Balasore",
     "berhampur": "Berhampur",
+    "sambalpur": "Sambalpur",
+    "jharsuguda": "Jharsuguda",
+    "angul": "Angul",
 }
 
 VEHICLE_TYPES = {
     "open": "open_body",
     "open body": "open_body",
     "trailer": "trailer",
+    "trailer_40ft": "trailer_40ft",
     "container": "container",
     "covered": "covered_body",
     "covered body": "covered_body",
     "truck": "open_body",
     "6 wheeler": "6_wheeler",
+    "6_wheeler": "6_wheeler",
     "10 wheeler": "10_wheeler",
+    "10_wheeler": "10_wheeler",
+    "12 wheeler": "12_wheeler",
+    "12_wheeler": "12_wheeler",
     "14 wheeler": "14_wheeler",
+    "14_wheeler": "14_wheeler",
+    "22 wheeler": "22_wheeler",
+    "22_wheeler": "22_wheeler",
     "flatbed": "flatbed",
 }
 
@@ -157,6 +168,30 @@ class DemoProvider(BaseProvider):
         intent = self.plan(user)
         if intent.get("clarification"):
             return intent["clarification"]
+        # Hindi-first replies for the no-LLM demo path: Indian customers
+        # mostly speak Hinglish, so answer in Hinglish when they do.
+        lowered = _norm(user)
+        is_hindi = bool(re.search(r"[\u0900-\u097f]", user)) or any(
+            w in lowered for w in (
+                "mujhe", "chahiye", "kaise", "kya kar sakte ho", "batao",
+                "dhundho", "dhoondho", "gaadi", "yaad rakho",
+            )
+        )
+        if intent["action"] == "help" and is_hindi:
+            return ("Namaste! Mai DISHA hu, demo mode me chal rahi hu (koi AI "
+                    "provider configured nahi hai). Mai truck dhundh sakti hu, "
+                    "load dhundh sakti hu, aur aapki approval ke baad request ya "
+                    "offer bana sakti hu. Try kijiye: 'Rourkela se Ranchi, "
+                    "8 tonne ispat, kal'.")
+        if intent["action"] == "track" and is_hindi:
+            return ("Demo mode me live tracking available nahi hai. Mai truck "
+                    "dhundhne, load dhundhne aur booking confirm karne me madad "
+                    "kar sakti hu. Tracking ke liye sign in karke apna portal "
+                    "dekhiye.")
+        if intent["action"] == "chat" and is_hindi:
+            return ("Samajh gayi. Madad ke liye route batayein, jaise 'Rourkela "
+                    "se Ranchi', weight aur date ke saath, ya apni truck ke liye "
+                    "'load dhundho' boliye.")
         if intent["action"] == "help":
             return ("I'm Disha, running in demo mode (no AI provider configured). "
                     "I can find trucks for a shipment, find loads for a truck, and "
@@ -238,7 +273,7 @@ class DemoProvider(BaseProvider):
 
         # --- explicit create-request command ------------------------------
         if any(k in text for k in ("create a request", "create request", "new request",
-                                   "request banao", "request create karo")):
+                                   "shipment request", "request banao", "request create karo")):
             origin, destination = _find_location(text)
             weight = _extract_weight(text)
             date_ = _extract_date(text)
@@ -292,23 +327,6 @@ class DemoProvider(BaseProvider):
 
         action = "find_load" if is_transporter else "find_truck"
 
-        # Loads are searched from the transporter's current route: if only
-        # one city is given, treat it as the origin (truck location).
-        missing: list[str] = []
-        if not origin and action == "find_truck":
-            missing.append("origin")
-        if not destination and action == "find_truck":
-            missing.append("destination")
-        if action == "find_load":
-            if not origin:
-                missing.append("origin")
-            if not destination:
-                missing.append("destination")
-        if action == "find_truck" and not weight:
-            missing.append("weight_tonnes")
-        if action == "find_truck" and not date_:
-            missing.append("pickup_date")
-
         intent["action"] = action
         if origin:
             intent["origin"] = origin
@@ -325,6 +343,20 @@ class DemoProvider(BaseProvider):
         if budget is not None:
             intent["budget_inr"] = budget
 
+        # Loads are searched from the transporter's current route: if only
+        # one city is given, treat it as the origin (truck location).
+        missing: list[str] = []
+        if not origin and action == "find_truck":
+            missing.append("origin")
+        if not destination and action == "find_truck":
+            missing.append("destination")
+        if action == "find_load":
+            if not origin:
+                missing.append("origin")
+            if not destination:
+                missing.append("destination")
+        # Weight and date are optional for find_truck — matching engine
+        # scores them neutrally when missing. Don't block on them.
         if missing:
             intent["missing_fields"] = missing
             if "origin" in missing:

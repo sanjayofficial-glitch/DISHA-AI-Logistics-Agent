@@ -2,6 +2,93 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  @apply bg-slate-950 text-slate-100 antialiased;
+@layer base {
+  html {
+    font-family: theme("fontFamily.body");
+  }
+  body {
+    @apply bg-asphalt-950 text-porcelain-100 antialiased selection:bg-signal-500/30 selection:text-white;
+  }
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: theme("fontFamily.display");
+  }
+  button,
+  input,
+  select,
+  textarea,
+  a {
+    font-family: inherit;
+  }
+  /* Visible keyboard focus everywhere, once. */
+  :focus-visible {
+    @apply outline-none ring-2 ring-signal-500/70 ring-offset-2 ring-offset-asphalt-950;
+  }
+}
+
+@layer components {
+  .glass {
+    @apply bg-white/5 border border-asphalt-800 backdrop-blur-md;
+  }
+  .glass:hover {
+    @apply border-asphalt-700;
+  }
+  .lift {
+    @apply transition-transform duration-150 ease-out;
+  }
+  .lift:hover {
+    @apply -translate-y-0.5;
+  }
+  .lift:active {
+    @apply scale-95;
+  }
+  .press {
+    @apply active:scale-95 transition-transform duration-100;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide border;
+  }
+  .skeleton {
+    @apply rounded-lg;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.04) 25%,
+      rgba(255, 255, 255, 0.09) 50%,
+      rgba(255, 255, 255, 0.04) 75%
+    );
+    background-size: 200% 100%;
+    animation: shimmer 1.6s linear infinite;
+  }
+  .focus-ring:focus-visible {
+    @apply outline-none ring-2 ring-signal-500/70 ring-offset-2 ring-offset-ink-950;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

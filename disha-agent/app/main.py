@@ -10,21 +10,25 @@ import asyncio
 import collections
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import events as events_mod
-from .auth import create_dev_token, require_token, require_user
+from .auth import create_dev_token, require_token, require_user, verify_token
 from .config import settings
 from .database import get_store
+from .db.user_store import DishaUserStore
 from .logging_config import configure_logging, get_logger
 from .memory.store import MemoryStore
+from .providers import get_provider
 from .service import service
+from .voice import SttUnavailable, VoiceCommandError, process_voice_command, sessions as voice_sessions
 
 configure_logging()
 logger = get_logger(__name__)
@@ -60,6 +64,7 @@ app.add_middleware(
 
 _event_store = events_mod.EventStore()
 _memory = MemoryStore()
+_user_store = DishaUserStore()
 
 # ---------------------------------------------------------------------------
 # Rate limiting (in-memory sliding window)
@@ -89,6 +94,7 @@ class DemoLoginBody(BaseModel):
 class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     thread_id: Optional[str] = Field(default=None, max_length=64)
+    lang: Optional[str] = Field(default=None, max_length=8)
 
 
 class ApproveBody(BaseModel):
@@ -105,6 +111,51 @@ class SearchBody(BaseModel):
     weight_tonnes: Optional[float] = Field(default=None, gt=0)
     pickup_date: str = Field(default="", max_length=10)
     budget_inr: Optional[float] = Field(default=None, gt=0)
+
+
+class VoiceStartBody(BaseModel):
+    role: Literal["shipper", "trucker"]
+    mode: Literal["guided", "freeform"] = "guided"
+    language: Literal["en", "hi"] = "en"
+
+
+class VoiceTurnBody(BaseModel):
+    session_id: str = Field(min_length=4, max_length=64)
+    transcript: str = Field(min_length=0, max_length=4000)
+    confirm: bool = False
+
+
+class VoiceCommandBody(BaseModel):
+    """JSON body for POST /api/voice/command (multipart audio also accepted)."""
+
+    transcript: Optional[str] = Field(default=None, max_length=4000)
+    stt_provider: Optional[str] = Field(default=None, max_length=50)
+    tts_provider: Optional[str] = Field(default=None, max_length=50)
+    role: Optional[Literal["shipper", "trucker"]] = Field(default=None)
+    language: Literal["en", "hi", "od"] = "en"
+    thread_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class OnboardingProfileBody(BaseModel):
+    """Onboarding profile for a shipper or trucker.
+
+    Matches the `user_profiles` table. JSON columns (`preferred_corridors`,
+    `facilities`) are stored as JSON text by DishaUserStore.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    role: Literal["shipper", "trucker"]
+    display_name: str = Field(default="", max_length=120)
+    company_or_fleet_name: str = Field(default="", max_length=160)
+    base_city: str = Field(default="", max_length=100)
+    preferred_language: str = Field(default="English", max_length=32)
+    cargo_or_truck_type: str = Field(default="", max_length=80)
+    typical_capacity_tons: Optional[float] = Field(default=None, ge=0, le=1000)
+    preferred_corridors: list[str] = Field(default_factory=list)
+    facilities: dict[str, bool] = Field(default_factory=dict)
+    service_preference: Optional[Literal["fastest_dispatch", "best_rate", "verified_gps"]] = Field(default=None)
+    onboarding_completed: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -144,14 +195,80 @@ def demo_login(body: DemoLoginBody):
 # ---------------------------------------------------------------------------
 # Chat (streams the assistant reply as ndjson chunks)
 # ---------------------------------------------------------------------------
+# Some signed-out clients stringify a missing token ("Bearer None"). Treat
+# those null sentinels as anonymous visitors: public info only, no service
+# call and no marketplace/private data. A missing header or a real invalid
+# token still returns 401 exactly as before, and valid tokens are unchanged.
+_ANONYMOUS_TOKEN_SENTINELS = {"none", "null", "undefined", "anonymous"}
+_ANONYMOUS_REPLY = (
+    "LoadSaathi connects shippers with truckers across India. Shippers can "
+    "post loads and compare quotes, and truckers can find return loads, "
+    "place offers, and track trips. Please sign in to search trucks or "
+    "loads, post a request, or track a shipment."
+)
+
+_ANONYMOUS_REPLY_HI = (
+    "Namaste! Mai DISHA hu, aapki LoadSaathi assistant. LoadSaathi shippers ko "
+    "truckers se jodta hai. Shipper apna load post karke bhade compare kar sakta "
+    "hai, aur trucker ko return load mil sakta hai. Truck dhundhne, load post "
+    "karne ya shipment track karne ke liye kripya pehle sign in karein. "
+    "Register karne ke liye upar Create account dabaiye aur Shipper ya Trucker "
+    "choose kijiye."
+)
+
+
+def _anonymous_chat_response(req: Request, body: ChatBody) -> StreamingResponse:
+    client_host = req.client.host if req.client else "unknown"
+    _check_rate_limit(f"anonymous:{client_host}", "chat", settings.chat_rate_limit_per_min)
+    provider_name = get_provider().name
+    thread_id = body.thread_id or f"anon-{uuid.uuid4().hex[:12]}"
+    reply_text = (
+        _ANONYMOUS_REPLY_HI
+        if str(body.lang or "").lower().startswith("hi")
+        else _ANONYMOUS_REPLY
+    )
+
+    async def gen():
+        for i in range(0, len(reply_text), 80):
+            chunk = reply_text[i:i + 80]
+            yield json.dumps({"type": "chunk", "text": chunk}) + "\n"
+            await asyncio.sleep(0.01)
+        yield json.dumps({
+            "type": "done",
+            "status": "ok",
+            "authenticated": False,
+            "thread_id": thread_id,
+            "provider": provider_name,
+            "llm_provider": provider_name,
+            "stt_provider": "",
+            "tts_provider": "browser_speech",
+            "approval_required": False,
+            "pending_action": None,
+            "candidates": [],
+            "search_mode": None,
+            "auto_filled": None,
+            "demo_mode": settings.demo_mode,
+        }) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
 @app.post("/chat")
-async def chat(req: Request, body: ChatBody, user_id: str = Depends(require_user),
-              auth: tuple[str, str] = Depends(require_token)):
+async def chat(req: Request, body: ChatBody):
+    authorization = req.headers.get("authorization")
+    bearer_token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer_token = authorization.split(" ", 1)[1].strip()
+    if bearer_token.lower() in _ANONYMOUS_TOKEN_SENTINELS:
+        return _anonymous_chat_response(req, body)
+    # Authenticated path unchanged: missing/invalid tokens still raise 401.
+    user_id = require_user(authorization)
+    auth = require_token(authorization)
     _check_rate_limit(user_id, "chat", settings.chat_rate_limit_per_min)
     token = auth[1]
 
     async def gen():
-        result = await asyncio.to_thread(service.chat, token, body.message, body.thread_id)
+        result = await asyncio.to_thread(service.chat, token, body.message, body.thread_id, body.lang)
         reply = result.get("reply") or ""
         # stream the completed reply in plain-text chunks (honest: no fake
         # token generation; the chunking is transport only)
@@ -162,17 +279,152 @@ async def chat(req: Request, body: ChatBody, user_id: str = Depends(require_user
         payload = {
             "type": "done",
             "status": result.get("status"),
+            "authenticated": True,
             "thread_id": result.get("thread_id"),
             "provider": result.get("provider"),
+            "llm_provider": result.get("llm_provider"),
+            "stt_provider": result.get("stt_provider"),
+            "tts_provider": result.get("tts_provider") or "browser_speech",
             "approval_required": result.get("approval_required", False),
             "pending_action": result.get("pending_action"),
             "candidates": result.get("candidates", []),
             "search_mode": result.get("search_mode"),
+            "auto_filled": result.get("auto_filled") or None,
             "demo_mode": result.get("demo_mode", settings.demo_mode),
         }
         yield json.dumps(payload) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+# ---------------------------------------------------------------------------
+# Voice intake (hands-free spoken request building)
+# ---------------------------------------------------------------------------
+@app.post("/voice/intake/start")
+def voice_intake_start(body: VoiceStartBody, user_id: str = Depends(require_user)):
+    """Start a voice intake session for the current user (shipper or trucker)."""
+    _check_rate_limit(user_id, "voice", 60)
+    session = voice_sessions.new(user_id, body.role, body.mode, body.language)
+    ask = session.first_ask()
+    resp = session.response(get_provider().name)
+    resp["ask"] = ask
+    return resp
+
+
+@app.post("/voice/intake/turn")
+def voice_intake_turn(body: VoiceTurnBody, user_id: str = Depends(require_user)):
+    """Advance a voice session with one spoken transcript (or a button
+    confirm). Returns the next prompt, confirmation, or final result."""
+    _check_rate_limit(user_id, "voice", 60)
+    session = voice_sessions.get(body.session_id, user_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="voice session not found or expired")
+    transcript = (body.transcript or "").strip()
+    if not transcript and not body.confirm:
+        raise HTTPException(status_code=422, detail="transcript is empty")
+    return session.advance(transcript, confirm=body.confirm)
+
+
+# ---------------------------------------------------------------------------
+# Voice-to-Action (Phase 3) — full pipeline endpoint
+# ---------------------------------------------------------------------------
+@app.post("/api/voice/command")
+async def voice_command(request: Request, user_id: str = Depends(require_user),
+                        auth: tuple[str, str] = Depends(require_token)):
+    """Run the full voice-to-action pipeline.
+
+    Accepts either multipart audio upload (`audio_file` + optional form
+    fields) or a JSON body (`transcript`, `stt_provider`, `role`, ...).
+    Returns structured state, spoken confirmation text, and the exact
+    provider chain (llm/stt/tts + demo_mode) that executed.
+    """
+    _check_rate_limit(user_id, "voice", 60)
+    token = auth[1]
+    ctype = request.headers.get("content-type", "").lower()
+
+    audio_bytes = None
+    audio_filename = None
+    transcript = None
+    role = None
+    language = "en"
+    thread_id = None
+    stt_provider = None
+    tts_provider = None
+
+    try:
+        if ctype.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+            form = await request.form()
+            audio_file = form.get("audio_file")
+            if audio_file is not None:
+                audio_bytes = await audio_file.read()
+                audio_filename = getattr(audio_file, "filename", None) or "audio.webm"
+            transcript = form.get("transcript") or None
+            role = form.get("role") or None
+            language = form.get("language") or "en"
+            thread_id = form.get("thread_id") or None
+            stt_provider = form.get("stt_provider") or None
+            tts_provider = form.get("tts_provider") or None
+        else:
+            body = VoiceCommandBody.model_validate(await request.json())
+            transcript = body.transcript
+            stt_provider = body.stt_provider
+            tts_provider = body.tts_provider
+            role = body.role
+            language = body.language
+            thread_id = body.thread_id
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"invalid voice command payload: {exc}") from exc
+
+    try:
+        result = await asyncio.to_thread(
+            process_voice_command,
+            token=token,
+            user_id=user_id,
+            transcript=transcript,
+            audio_bytes=audio_bytes,
+            audio_filename=audio_filename,
+            role=role,
+            language=language,
+            thread_id=thread_id,
+            stt_provider=stt_provider,
+            tts_provider=tts_provider,
+        )
+    except (SttUnavailable, VoiceCommandError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Onboarding — personal coordinator profile
+# ---------------------------------------------------------------------------
+@app.post("/api/onboarding/complete")
+def onboarding_complete(body: OnboardingProfileBody, user_id: str = Depends(require_user)):
+    """Save the user's onboarding profile and automatically seed structured
+    summary facts into long-term memory so LangGraph turns use them as the
+    personal coordinator's defaults."""
+    profile = _user_store.upsert_profile(user_id, body.model_dump())
+    facts = _memory.seed_onboarding_facts(user_id, profile)
+    _event_store.append(
+        f"onboarding-{user_id}", user_id, "onboarding", "completed",
+        f"role={profile['role']} base={profile.get('base_city') or '-'} "
+        f"cargo={profile.get('cargo_or_truck_type') or '-'} "
+        f"service={profile.get('service_preference') or '-'}",
+    )
+    return {
+        "profile": profile,
+        "facts": facts,
+        "onboarding_completed": True,
+        "role": profile["role"],
+    }
+
+
+@app.get("/api/onboarding/profile")
+def onboarding_profile(user_id: str = Depends(require_user)):
+    """Fetch the current user's onboarding profile (null when not onboarded)."""
+    profile = _user_store.get_profile(user_id)
+    if not profile:
+        return {"profile": None, "onboarding_completed": False}
+    return {"profile": profile, "onboarding_completed": bool(profile.get("onboarding_completed"))}
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +449,334 @@ def reject(body: ApproveBody, auth: tuple[str, str] = Depends(require_token)):
     if result.get("error"):
         raise HTTPException(status_code=404, detail=result.get("error"))
     return result
+
+
+# ---------------------------------------------------------------------------
+# LoadSaathi frontend compatibility (/api/disha/*)
+#
+# Thin wrappers over the same service.chat / service.approve / service.reject
+# calls the routes above use, shaped for the separate LOAD-SAATHI-APP- repo
+# widget (supabase/src/lib/dishaAgent.ts). Existing routes above are
+# untouched; these return one JSON object instead of the NDJSON stream.
+# ---------------------------------------------------------------------------
+class DishaChatBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    message: str = Field(min_length=1, max_length=4000)
+    sessionId: Optional[str] = Field(default=None, max_length=256)
+    thread_id: Optional[str] = Field(default=None, max_length=256)
+    # lang selects the reply language (hi Hinglish / en). history and
+    # pathname are accepted for compatibility and ignored.
+    lang: Optional[str] = Field(default=None, max_length=8)
+
+
+class DishaApproveBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    actionId: Optional[str] = Field(default=None, max_length=256)
+    thread_id: Optional[str] = Field(default=None, max_length=256)
+    approve: bool = True
+    requestId: Optional[str] = Field(default=None, max_length=256)
+
+
+def _disha_error_response(status_code: int, message: str, **extra) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": message, "detail": message, **extra},
+    )
+
+
+def _disha_role_from_profile(profile) -> Optional[str]:
+    if not isinstance(profile, dict):
+        return None
+    for key in ("role", "user_type", "userType", "type"):
+        value = profile.get(key)
+        if isinstance(value, str):
+            value = value.strip().lower()
+            if value == "transporter":
+                value = "trucker"
+            if value in ("shipper", "trucker"):
+                return value
+    return None
+
+
+def _lookup_disha_role(user_id: str, token: Optional[str] = None) -> Optional[str]:
+    """Server-side role only (never a client-sent role): onboarding profile
+    first, then the Supabase `profiles.user_type` when Supabase is configured.
+    Returns None when no lookup is available."""
+    try:
+        role = _disha_role_from_profile(_user_store.get_profile(user_id))
+        if role:
+            return role
+    except Exception:
+        pass
+    if token and settings.supabase_url and settings.supabase_anon_key:
+        try:
+            rest = getattr(get_store(token), "_rest", None)
+            if callable(rest):
+                rows = rest("profiles", {"id": f"eq.{user_id}", "select": "user_type", "limit": "1"})
+                if rows:
+                    role = _disha_role_from_profile(rows[0])
+                    if role:
+                        return role
+        except Exception:
+            pass
+    return None
+
+
+def _disha_first_present(source: dict, keys: tuple[str, ...]):
+    for key in keys:
+        if source.get(key) is not None:
+            return source[key]
+    return None
+
+
+def _disha_person(merged: dict, nested_keys: tuple[str, ...], name_keys: tuple[str, ...]) -> dict:
+    src: dict = {}
+    for key in nested_keys:
+        value = merged.get(key)
+        if isinstance(value, dict):
+            src = value
+            break
+        if isinstance(value, str) and value.strip():
+            src = {"full_name": value}
+            break
+    person: dict = {}
+    full_name = src.get("full_name") or src.get("name") or _disha_first_present(merged, name_keys)
+    if full_name:
+        person["full_name"] = full_name
+    rating = src.get("rating", merged.get("rating"))
+    if rating is not None:
+        person["rating"] = rating
+    is_verified = src.get("is_verified", merged.get("is_verified", merged.get("verified")))
+    if is_verified is not None:
+        person["is_verified"] = is_verified
+    return person
+
+
+def _disha_map_candidates(result: dict, caller_role: Optional[str]) -> tuple[list[dict], list[dict]]:
+    """Map backend candidates to the frontend loads/shipments shapes.
+
+    Backend candidates are `{id, source_table, origin_city, destination_city,
+    extra: {...row fields...}}` (see tools/matching.rank_candidates). Trip
+    rows (capacity_tonnes / transporter_user_id / price_per_tonne) become
+    frontend loads with a trucker{}; shipment/request rows (weight_tonnes /
+    goods / budget_inr / budget_per_tonne / shipper_user_id) become shipments
+    with a shipper{}. Unknown fields are dropped.
+    """
+    loads: list[dict] = []
+    shipments: list[dict] = []
+    search_mode = str(result.get("search_mode") or "").lower()
+    for candidate in result.get("candidates") or []:
+        if not isinstance(candidate, dict):
+            continue
+        extra = candidate.get("extra") if isinstance(candidate.get("extra"), dict) else {}
+        row = candidate.get("row") if isinstance(candidate.get("row"), dict) else {}
+        merged = {**row, **extra}
+        for key, value in candidate.items():
+            if key not in ("extra", "row") and value is not None:
+                merged[key] = value
+
+        load_score = sum(1 for k in (
+            "available_capacity_tonnes", "capacity_tonnes", "available_capacity",
+            "capacity", "price_per_tonne", "rate_per_tonne", "transporter_user_id",
+            "trucker", "transporter", "departure_date",
+        ) if merged.get(k) is not None)
+        shipment_score = sum(1 for k in (
+            "budget_per_tonne", "budget_inr", "goods_description", "goods",
+            "shipper_user_id", "shipper", "weight_tonnes", "pickup_date",
+        ) if merged.get(k) is not None)
+        if load_score > shipment_score:
+            is_load = True
+        elif shipment_score > load_score:
+            is_load = False
+        else:
+            source_table = str(candidate.get("source_table") or merged.get("source_table") or "").lower()
+            if source_table in ("trips", "trip", "loads", "load"):
+                is_load = True
+            elif source_table in ("shipments", "shipment", "requests", "request"):
+                is_load = False
+            elif search_mode == "find_truck":
+                is_load = True
+            elif search_mode == "find_load":
+                is_load = False
+            else:
+                is_load = caller_role != "trucker"
+
+        item: dict = {
+            "id": merged.get("id"),
+            "origin_city": merged.get("origin_city") or merged.get("origin") or "",
+            "destination_city": merged.get("destination_city") or merged.get("destination") or "",
+        }
+        departure_date = _disha_first_present(merged, ("departure_date", "pickup_date", "date"))
+        if departure_date:
+            item["departure_date"] = departure_date
+        if is_load:
+            capacity = _disha_first_present(
+                merged, ("available_capacity_tonnes", "capacity_tonnes", "available_capacity", "capacity"))
+            if capacity is not None:
+                item["available_capacity_tonnes"] = capacity
+            price = _disha_first_present(merged, ("price_per_tonne", "rate_per_tonne"))
+            if price is not None:
+                item["price_per_tonne"] = price
+            vehicle_type = merged.get("vehicle_type") or merged.get("truck_type") or merged.get("vehicle")
+            if vehicle_type:
+                item["vehicle_type"] = vehicle_type
+            item["trucker"] = _disha_person(
+                merged, ("trucker", "transporter", "driver"),
+                ("trucker_name", "trucker_full_name", "transporter_name", "transporter_full_name", "driver_name"))
+            loads.append(item)
+        else:
+            weight = _disha_first_present(merged, ("weight_tonnes", "weight_tons", "weight"))
+            if weight is not None:
+                item["weight_tonnes"] = weight
+            budget = _disha_first_present(merged, ("budget_per_tonne", "budget_inr", "budget"))
+            if budget is not None:
+                item["budget_per_tonne"] = budget
+            goods = (merged.get("goods_description") or merged.get("goods")
+                     or merged.get("material") or merged.get("goods_desc"))
+            if goods:
+                item["goods_description"] = goods
+            item["shipper"] = _disha_person(
+                merged, ("shipper",), ("shipper_name", "shipper_full_name"))
+            shipments.append(item)
+    return loads, shipments
+
+
+def _disha_map_pending_action(pending_action, action_id: str) -> Optional[dict]:
+    if not isinstance(pending_action, dict) or not pending_action:
+        return None
+    raw_type = str(pending_action.get("type") or "").strip().lower()
+    if raw_type in ("post_load", "post_trip"):
+        mapped_type = raw_type
+    elif raw_type in ("create_shipment_request", "create_request", "create_load", "create_shipment"):
+        mapped_type = "post_load"
+    elif raw_type in ("create_transporter_offer", "send_offer", "create_offer",
+                      "accept_offer", "confirm_request", "create_trip"):
+        mapped_type = "post_trip"
+    elif "trip" in raw_type or "offer" in raw_type or "transporter" in raw_type:
+        mapped_type = "post_trip"
+    elif "shipment" in raw_type or "load" in raw_type or "request" in raw_type:
+        mapped_type = "post_load"
+    else:
+        payload = pending_action.get("payload") if isinstance(pending_action.get("payload"), dict) else {}
+        mapped_type = "post_trip" if any(k in payload for k in ("trip_id", "offer_id", "price_inr")) else "post_load"
+    details = pending_action.get("details")
+    if details is None:
+        details = pending_action.get("payload") if pending_action.get("payload") is not None else {}
+    return {
+        "type": mapped_type,
+        "actionId": action_id,
+        "summary": pending_action.get("summary") or "",
+        "details": details,
+    }
+
+
+@app.post("/api/disha/chat")
+async def disha_chat(body: DishaChatBody, user_id: str = Depends(require_user),
+                     auth: tuple[str, str] = Depends(require_token)):
+    """LoadSaathi widget chat: streams the assistant reply as NDJSON chunks
+    shaped for dishaAgent.ts.
+
+    Backward compatible: a non-streaming response still parses as one
+    NDJSON line, so existing single-shot callers keep working. Voice mode
+    reads the stream line-by-line so spoken replies can start as soon as the
+    first text chunk arrives.
+    """
+    _check_rate_limit(user_id, "chat", settings.chat_rate_limit_per_min)
+    token = auth[1]
+    thread_id = body.sessionId or body.thread_id
+    try:
+        result = await asyncio.to_thread(service.chat, token, body.message, thread_id, body.lang)
+    except HTTPException as exc:
+        return _disha_error_response(exc.status_code, str(exc.detail))
+    except Exception as exc:
+        logger.error("disha_chat_failed: %s", exc)
+        return _disha_error_response(500, f"service failure: {exc}")
+    if not isinstance(result, dict):
+        return _disha_error_response(500, "service failure: invalid service response")
+    if result.get("status") == "error":
+        message = result.get("error") or result.get("reply") or "service failure"
+        return _disha_error_response(500, str(message))
+
+    request_id = result.get("thread_id") or str(uuid.uuid4())
+    pending_action = _disha_map_pending_action(result.get("pending_action"), str(request_id))
+    loads, shipments = _disha_map_candidates(result, _lookup_disha_role(user_id, token))
+    reply = result.get("reply") or result.get("message") or ""
+    approval_required = bool(result.get("approval_required") or pending_action is not None)
+
+    async def gen():
+        # Stream reply text in small chunks so voice playback can start early.
+        for i in range(0, len(reply), 80):
+            chunk = reply[i:i + 80]
+            yield json.dumps({
+                "ok": True,
+                "message": chunk,
+                "type": "chunk",
+                "requestId": request_id,
+            }) + "\n"
+            await asyncio.sleep(0.01)
+        # Final done payload carries all metadata (loads, shipments, pending action).
+        yield json.dumps({
+            "ok": True,
+            "message": reply,
+            "clarification": result.get("clarification") or None,
+            "loads": loads,
+            "shipments": shipments,
+            "pending_action": pending_action,
+            "approval_required": approval_required,
+            "requestId": request_id,
+            "type": "done",
+        }) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@app.post("/api/disha/approve")
+def disha_approve(body: DishaApproveBody, auth: tuple[str, str] = Depends(require_token)):
+    """LoadSaathi widget approval: approve=true approves, false rejects."""
+    action_id = body.actionId or body.thread_id
+    if not action_id:
+        return _disha_error_response(422, "actionId or thread_id is required", approved=False)
+    token = auth[1]
+    try:
+        result = service.approve(token, action_id) if body.approve else service.reject(token, action_id)
+    except HTTPException as exc:
+        return _disha_error_response(exc.status_code, str(exc.detail), approved=False)
+    except Exception as exc:
+        logger.error("disha_approve_failed: %s", exc)
+        return _disha_error_response(500, f"service failure: {exc}", approved=False)
+    if not isinstance(result, dict):
+        result = {"result": result}
+    if result.get("status") == "forbidden":
+        return _disha_error_response(403, str(result.get("error") or "forbidden"), approved=False, result=result)
+    if result.get("error"):
+        return _disha_error_response(404, str(result.get("error")), approved=False, result=result)
+    approved = bool(body.approve and result.get("status") != "error")
+    payload: dict = {"approved": approved, "result": result}
+    if body.approve and result.get("status") == "error":
+        payload["error"] = str(result.get("reply") or "service failure")
+    return payload
+
+
+@app.get("/api/disha/auth/verify")
+def disha_auth_verify(authorization: Optional[str] = Header(default=None)):
+    """LoadSaathi widget auth check. Always 200; role comes from the
+    server-side profile lookup only, never from the client."""
+    token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        return {"authenticated": False, "user_id": None, "role": None}
+    try:
+        claims = verify_token(token)
+    except Exception:
+        return {"authenticated": False, "user_id": None, "role": None}
+    return {
+        "authenticated": True,
+        "user_id": claims.sub,
+        "role": _lookup_disha_role(claims.sub, token),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -325,3 +905,94 @@ def notifications(user_id: str = Depends(require_user), auth: tuple[str, str] = 
     except Exception:
         rows = []
     return {"notifications": rows}
+
+
+# ---------------------------------------------------------------------------
+# Tracking — shipment status and milestone history
+# ---------------------------------------------------------------------------
+
+@app.get("/api/tracking/{request_id}")
+def tracking_status(request_id: str, user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    """Get the current status of a shipment request for tracking."""
+    store = get_store(auth[1])
+    status = store.get_request_status(request_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="request not found")
+    # Role-based visibility: shipper can see their own requests, transporter
+    # can see requests they have offers on
+    if status.get("shipper_user_id") and status["shipper_user_id"] != user_id:
+        # Check if user has an offer on this request
+        offers = store.get_request_offers(request_id)
+        has_offer = any(o.get("transporter_user_id") == user_id for o in offers)
+        if not has_offer:
+            raise HTTPException(status_code=403, detail="not authorized to track this request")
+    return {"request": status, "is_demo": True, "source": "synthetic_seed_data"}
+
+
+@app.get("/api/tracking/{request_id}/milestones")
+def tracking_milestones(request_id: str, user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    """Get milestone history for a shipment request's trip."""
+    store = get_store(auth[1])
+    req = store.get_request(request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail="request not found")
+    # Same role-based visibility as tracking_status
+    if req.get("shipper_user_id") and req["shipper_user_id"] != user_id:
+        offers = store.get_request_offers(request_id)
+        has_offer = any(o.get("transporter_user_id") == user_id for o in offers)
+        if not has_offer:
+            raise HTTPException(status_code=403, detail="not authorized to view milestones")
+    trip_id = req.get("trip_id")
+    milestones = store.get_milestones(trip_id) if trip_id else []
+    return {"request_id": request_id, "trip_id": trip_id, "milestones": milestones}
+
+
+@app.post("/api/tracking/{trip_id}/milestones")
+def tracking_record_milestone(
+    trip_id: str,
+    body: dict,
+    user_id: str = Depends(require_user),
+    auth: tuple[str, str] = Depends(require_token),
+):
+    """Record a transit milestone (trucker status update)."""
+    store = get_store(auth[1])
+    milestone = body.get("milestone", "")
+    note = body.get("note", "")
+    if not milestone:
+        raise HTTPException(status_code=400, detail="milestone is required")
+    return store.record_milestone(trip_id, user_id, milestone, note)
+
+
+# ---------------------------------------------------------------------------
+# Customer Support — tickets
+# ---------------------------------------------------------------------------
+
+class SupportTicketBody(BaseModel):
+    subject: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=4000)
+    priority: str = Field(default="medium", max_length=20)
+
+
+@app.post("/api/support/tickets")
+def support_create_ticket(
+    body: SupportTicketBody,
+    user_id: str = Depends(require_user),
+    auth: tuple[str, str] = Depends(require_token),
+):
+    """Create a support ticket."""
+    store = get_store(auth[1])
+    ticket = store.create_support_ticket(
+        user_id=user_id,
+        subject=body.subject,
+        description=body.description,
+        priority=body.priority,
+    )
+    return {"ticket": ticket, "is_demo": True, "source": "synthetic_seed_data"}
+
+
+@app.get("/api/support/tickets")
+def support_list_tickets(user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    """List the current user's support tickets."""
+    store = get_store(auth[1])
+    tickets = store.get_user_support_tickets(user_id)
+    return {"tickets": tickets, "is_demo": True, "source": "synthetic_seed_data"}

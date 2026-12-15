@@ -29,6 +29,7 @@ from app.seed.cli import seed  # noqa: E402
 # (trips, shipments) stay intact.
 RESET_TABLES = [
     "shipment_requests", "requests", "notifications", "facts", "events",
+    "user_profiles",
     "checkpoints", "writes", "blobs", "metadata",
 ]
 
