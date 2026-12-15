@@ -8,8 +8,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Annotated
+
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -74,7 +76,9 @@ class Settings(BaseSettings):
     clerk_expected_audience: str | None = None
 
     # --- CORS -------------------------------------------------------------
-    allowed_origins: list[str] = [
+    # NoDecode: stop pydantic-settings from JSON-decoding the env var before
+    # our validator runs, so plain/comma origins from host dashboards parse.
+    allowed_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:8080",
@@ -98,6 +102,33 @@ class Settings(BaseSettings):
     # Provider timeout / retry
     provider_timeout_s: float = 20.0
     provider_retries: int = 1
+
+    @field_validator("allowed_origins", mode="before")
+    @classmethod
+    def _parse_allowed_origins(cls, value):
+        """Accept ALLOWED_ORIGINS in the shapes humans actually paste into
+        host dashboards: a JSON list string, a comma-separated list, or a
+        single origin. Without this, one plain URL crashes startup."""
+        if value is None:
+            return value
+        if isinstance(value, (list, tuple)):
+            return list(value)
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return []
+            if text.startswith("["):
+                import json
+
+                try:
+                    parsed = json.loads(text)
+                    if isinstance(parsed, list):
+                        return [str(v).strip() for v in parsed if str(v).strip()]
+                except json.JSONDecodeError:
+                    text = text.strip("[]")
+            parts = [p.strip().strip("'\"") for p in text.split(",")]
+            return [p for p in parts if p]
+        return value
 
     @model_validator(mode="after")
     def _production_requires_real_secret(self) -> "Settings":

@@ -35,6 +35,22 @@ def test_production_with_secret_disables_demo_login():
     assert s.jwt_secret == "x" * 40
 
 
+def test_allowed_origins_accepts_dashboard_formats():
+    # What a human pastes into a host dashboard (Render crash 2026-12-15):
+    assert Settings(_env_file=None, allowed_origins="https://loadsaathi.in").allowed_origins == [
+        "https://loadsaathi.in"
+    ]
+    # Comma-separated list:
+    s = Settings(
+        _env_file=None,
+        allowed_origins="http://localhost:5173, https://loadsaathi.in",
+    )
+    assert s.allowed_origins == ["http://localhost:5173", "https://loadsaathi.in"]
+    # JSON list string (documented format):
+    s = Settings(_env_file=None, allowed_origins='["https://loadsaathi.in"]')
+    assert s.allowed_origins == ["https://loadsaathi.in"]
+
+
 def test_development_demo_login_still_enabled():
     s = Settings(_env_file=None, environment="development")
     assert s.demo_login_enabled is True
