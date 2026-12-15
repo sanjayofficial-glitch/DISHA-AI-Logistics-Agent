@@ -6,6 +6,7 @@
 services:
   - type: web
     name: disha-agent
+    plan: free
     runtime: docker
     dockerfilePath: ./disha-agent/Dockerfile
     dockerContext: ./disha-agent
