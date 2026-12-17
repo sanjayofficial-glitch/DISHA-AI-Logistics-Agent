@@ -5,6 +5,7 @@ handling, and the approval-gated write execution.
 """
 from __future__ import annotations
 
+from ..geo import find_cities_in_text
 from ..providers import DemoProvider, complete_with_waterfall
 from ..state import DishaState
 from ._shared import (
@@ -247,6 +248,16 @@ def supervisor(state: DishaState) -> DishaState:
         "track", "chat",
     )
     lower = message.lower()
+    # Short slot-filling answers ("Rourkela", "राउरकेला") contain no freight
+    # verb, but when the previous turn is waiting on a route field they must
+    # go back to intake, not general chat (which forgot the pending route
+    # and kept re-asking the same pickup question).
+    previous_intent = state.get("intent") if isinstance(state.get("intent"), dict) else {}
+    prev_missing = previous_intent.get("missing_fields") or []
+    if prev_missing and find_cities_in_text(message):
+        state["supervisor_route"] = "shipper_intake"
+        return state
+
     is_non_freight = any(k in lower for k in non_freight_keywords)
 
     freight_keywords = (
@@ -255,7 +266,7 @@ def supervisor(state: DishaState) -> DishaState:
         "offer", "confirm", "accept", "reject", "kal", "aaj", "parso", "se",
         "bhejna", "milega", "chahiye",
     )
-    is_freight = any(k in lower for k in freight_keywords)
+    is_freight = any(k in lower for k in freight_keywords) or bool(find_cities_in_text(message))
 
     if is_non_freight and not is_freight:
         state["supervisor_route"] = "general_chat"

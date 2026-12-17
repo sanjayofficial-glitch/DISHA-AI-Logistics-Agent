@@ -23,6 +23,7 @@ extractors as the demo provider, and every response reports the provider.
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import io as _io
 import json
 import re
@@ -955,7 +956,31 @@ def normalize_freight_transcript(text: str) -> str:
     t = " ".join(text.strip().lower().split())
 
     for alias, canon in _city_alias_replacer():
-        t = re.sub(rf"\b{re.escape(alias)}\b", canon, t)
+        if alias.isascii():
+            t = re.sub(rf"\b{re.escape(alias)}\b", canon, t)
+        else:
+            # Devanagari vowel signs are not \w in Python re, so \b never
+            # matches around Hindi-script city names. Use explicit
+            # separator boundaries instead (start/end or punctuation/space).
+            t = re.sub(
+                rf"(^|[\s,.;:!?]){re.escape(alias)}(?=$|[\s,.;:!?])",
+                rf"\g<1>{canon}",
+                t,
+            )
+
+    # Fuzzy pass for voice misspellings that are not in the alias table
+    # (e.g. "raurkela", "ranachi"). Conservative cutoff so ordinary Hindi
+    # words are not mangled into city names.
+    _cities_now = load_cities()
+    _fuzzy_keys = [k for k in _cities_now if len(k) >= 5 and " " not in k]
+    _tokens = t.split(" ")
+    for _idx, _tok in enumerate(_tokens):
+        _clean = _tok.strip(".,!?;:")
+        if len(_clean) >= 5 and _clean.isalpha() and _clean not in _cities_now:
+            _hit = difflib.get_close_matches(_clean, _fuzzy_keys, n=1, cutoff=0.85)
+            if _hit:
+                _tokens[_idx] = _cities_now[_hit[0]]
+    t = " ".join(_tokens)
 
     t = _replace_indic_number_words(t)
 

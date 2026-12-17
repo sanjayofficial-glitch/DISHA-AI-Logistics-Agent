@@ -72,16 +72,24 @@ def _norm(t: str) -> str:
 
 
 def _find_location(text: str) -> tuple[str | None, str | None]:
-    found = []
-    for key, canonical in LOCATIONS.items():
-        if key in text:
-            found.append((text.index(key), canonical))
+    # Fuzzy/geographic finder handles Devanagari city names and voice
+    # misspellings ("raurkela", "राउरकेला") that exact substring matching
+    # missed, which caused endless "Loading kahan se hai?" loops.
+    from ..geo import find_cities_in_text
+
+    found = find_cities_in_text(text)
     if not found:
-        return None, None
-    found.sort()
-    # First mention is treated as origin, last as destination (common in
-    # "from X to Y" phrasing; explicit words are handled by the caller).
-    return found[0][1], found[-1][1]
+        # Fall back to the static subset map (kept for compatibility).
+        hits = []
+        for key, canonical in LOCATIONS.items():
+            if key in text:
+                hits.append((text.index(key), canonical))
+        if not hits:
+            return None, None
+        hits.sort()
+        return hits[0][1], hits[-1][1]
+    # First mention is origin, last is destination ("X se Y" phrasing).
+    return found[0], found[-1]
 
 
 def _extract_weight(text: str) -> float | None:

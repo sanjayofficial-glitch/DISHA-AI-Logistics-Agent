@@ -15,6 +15,7 @@ import os
 
 from ..providers import DemoProvider, complete_structured_with_waterfall, complete_with_waterfall
 from ..providers.distance import get_distance_provider
+from ..geo import find_cities_in_text
 from ..state import DishaState
 from ._shared import (
     SYSTEM_PROMPT,
@@ -105,12 +106,106 @@ def _map_demo_plan_to_intent(plan: dict) -> dict:
     }
 
 
+_FREIGHT_ACTIONS = {
+    "find_truck", "find_load", "create_request",
+    "send_offer", "accept_offer", "confirm_request",
+}
+
+
+def _merge_previous_intent(intent: dict, previous: dict | None, message: str, state: DishaState) -> dict:
+    """Multi-turn slot filling.
+
+    Extraction runs per-message, so a short voice answer like "Rourkela"
+    loses everything said before it. Merge the previous turn's intent from
+    the checkpoint: fill unstated fields, assign a single-city answer to
+    whichever route end was pending, and clear route clarifications once
+    both ends are known. Deterministic city detection also backfills
+    origin/destination an LLM left null (Devanagari/misspelled names).
+    """
+    if not isinstance(intent, dict):
+        return intent
+    for field in ("origin", "destination"):
+        value = intent.get(field)
+        if value:
+            intent[field] = _normalize_city_name(value) or value
+
+    detected = find_cities_in_text(message)
+    if len(detected) >= 2:
+        if not intent.get("origin"):
+            intent["origin"] = detected[0]
+        if not intent.get("destination"):
+            intent["destination"] = detected[-1]
+    elif len(detected) == 1:
+        # One city only: demo extraction sets origin == destination == city.
+        # Use the direction words to decide which end was actually said:
+        # "Ranchi ke liye" = destination, "Rourkela se" = origin.
+        city = detected[0]
+        low = message.lower()
+        tokens = {w.strip(".,!?;:") for w in low.split()}
+        has_dest = bool(tokens & {"tak", "ko"}) or "ke liye" in low or "destination" in low or "delivery" in low
+        has_orig = bool(tokens & {"se", "from"}) or "pickup" in low or "loading" in low
+        if intent.get("origin") == city and intent.get("destination") == city:
+            if has_dest and not has_orig:
+                intent["origin"] = None
+            elif has_orig and not has_dest:
+                intent["destination"] = None
+
+    if isinstance(previous, dict) and previous.get("action") in _FREIGHT_ACTIONS:
+        if intent.get("action") in ("chat", None):
+            intent["action"] = previous.get("action")
+        if intent.get("action") in _FREIGHT_ACTIONS:
+            prev_missing = previous.get("missing_fields") or []
+            if len(detected) == 1:
+                city = detected[0]
+                if "origin" in prev_missing:
+                    intent["origin"] = city
+                    if not intent.get("destination") or intent.get("destination") == city:
+                        intent["destination"] = previous.get("destination")
+                elif "destination" in prev_missing:
+                    intent["destination"] = city
+                    if not intent.get("origin") or intent.get("origin") == city:
+                        intent["origin"] = previous.get("origin")
+            for field in ("origin", "destination", "goods", "weight_tonnes",
+                          "vehicle_type", "pickup_date", "budget_inr",
+                          "request_id", "offer_id", "trip_id"):
+                if not intent.get(field) and previous.get(field):
+                    intent[field] = previous.get(field)
+
+    # Recompute route completeness for search actions.
+    if intent.get("action") in ("find_truck", "find_load"):
+        missing = []
+        if not intent.get("origin"):
+            missing.append("origin")
+        if not intent.get("destination"):
+            missing.append("destination")
+        intent["missing_fields"] = missing
+        if not missing:
+            intent["clarification"] = None
+        elif not intent.get("clarification"):
+            from ._shared import bi as _bi
+
+            if "origin" in missing:
+                intent["clarification"] = _bi(
+                    state,
+                    "Where is pickup (loading city)?",
+                    "Loading kahan se hai? Sheher ka naam batayein.")
+            else:
+                intent["clarification"] = _bi(
+                    state,
+                    "Where is delivery (destination city)?",
+                    "Delivery kahan tak hai? Sheher ka naam batayein.")
+    return intent
+
+
 def ls01_shipper_intake(state: DishaState) -> DishaState:
     """LS-01 Shipper Intake — structured intent extraction with waterfall
     fallback (Ollama/local LLM -> deterministic demo planner)."""
     thread_id = state["thread_id"]
     user_id = state.get("user_id") or current_user_id_ctx()
     message = state.get("message") or ""
+    # Previous turn's intent survives in the checkpoint; capture it before
+    # extraction overwrites state["intent"] so slot filling can merge.
+    previous_intent = state.get("intent") if isinstance(state.get("intent"), dict) else None
 
     state.setdefault("agent_chain", []).append("ls01_shipper_intake")
     state.setdefault("pending_action", None)
@@ -167,6 +262,8 @@ def ls01_shipper_intake(state: DishaState) -> DishaState:
         _emit(thread_id, user_id, "ls01_shipper_intake", "error", "could not parse intent",
               llm_provider=llm_provider, demo_mode=demo_mode)
         return state
+
+    intent = _merge_previous_intent(intent, previous_intent, message, state)
 
     state["intent"] = intent
     state["provider"] = provider_name

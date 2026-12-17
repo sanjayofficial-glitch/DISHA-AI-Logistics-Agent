@@ -134,7 +134,9 @@ def test_ls01_intake_missing_fields_asks_clarification():
         "missing_fields": ["origin"],
     })
     with patch("app.nodes.get_provider", return_value=fake):
-        state = _make_state()
+        # Message names only the destination; origin is genuinely missing,
+        # so the clarification must survive deterministic city backfill.
+        state = _make_state("Mujhe Ranchi ke liye truck chahiye")
         result = ls01_shipper_intake(state)
     assert result["status"] == "needs_input"
     assert "Where is pickup?" in result["reply"]
