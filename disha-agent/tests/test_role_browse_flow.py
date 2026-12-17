@@ -100,6 +100,56 @@ def test_selection_by_number_then_price_then_approval(client):
     assert done3["pending_action"]["type"] == "create_transporter_offer"
 
 
+def test_unknown_city_slot_answer_completes_route(client):
+    tid = "thr-unknown-city"
+    user = "demo-shipper-unknown"
+
+    def chat(message):
+        r = client.post(
+            "/chat",
+            json={"message": message, "lang": "hi", "thread_id": tid},
+            headers=auth_headers(demo_token(user)),
+        )
+        assert r.status_code == 200, r.text
+        objs = [json.loads(x) for x in r.text.strip().splitlines() if x.strip()]
+        done = [o for o in objs if o.get("type") == "done"][0]
+        reply = "".join(o.get("text", "") for o in objs if o.get("type") == "chunk")
+        return reply, done
+
+    reply1, _ = chat("Mujhe Ranchi ke liye truck chahiye")
+    assert "Loading kahan se hai" in reply1
+    # Delhi is not a seed corridor city, but it IS the user's answer:
+    # DISHA must accept it as pickup and move on, not loop the question.
+    reply2, done2 = chat("delhi")
+    assert "Loading kahan se hai" not in reply2
+    assert done2["status"] == "ok"
+
+
+def test_trucker_post_trip_flow(client):
+    tid = "thr-post-trip"
+    user = "demo-trucker-trip"
+
+    def chat(message):
+        r = client.post(
+            "/chat",
+            json={"message": message, "lang": "hi", "role": "trucker", "thread_id": tid},
+            headers=auth_headers(demo_token(user)),
+        )
+        assert r.status_code == 200, r.text
+        objs = [json.loads(x) for x in r.text.strip().splitlines() if x.strip()]
+        done = [o for o in objs if o.get("type") == "done"][0]
+        reply = "".join(o.get("text", "") for o in objs if o.get("type") == "chunk")
+        return reply, done
+
+    reply1, done1 = chat("Meri trip post karo")
+    assert "Loading kahan se hai" in reply1
+    reply2, done2 = chat("Rourkela")
+    assert "Delivery kahan tak hai" in reply2
+    reply3, done3 = chat("Delhi")
+    assert done3["approval_required"] is True
+    assert done3["pending_action"]["type"] == "create_trip"
+
+
 def test_role_mismatch_shipper_saying_loads_gets_load_flow(client):
     r = client.post(
         "/chat",

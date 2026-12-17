@@ -113,6 +113,24 @@ def _create_shipment_request(store, args: dict) -> dict:
     return {"request_id": row["id"], "status": row["status"], "row": row, "duplicate": False}
 
 
+class CreateTripArgs(BaseModel):
+    origin: str = Field(min_length=1, max_length=100)
+    destination: str = Field(min_length=1, max_length=100)
+    vehicle_type: str = Field(default="", max_length=50)
+    capacity_tonnes: float | None = Field(default=None, gt=0, le=1000)
+    departure_date: str = Field(default="", max_length=10)
+    price_per_tonne: float | None = Field(default=None, gt=0)
+
+
+def _create_trip(store, args: dict) -> dict:
+    payload = dict(args)
+    payload["origin"] = clean_city(args["origin"])
+    payload["destination"] = clean_city(args["destination"])
+    payload["transporter_user_id"] = current_user_id()
+    row = store.create_trip(payload)
+    return {"trip_id": row["id"], "status": row.get("status", "active"), "row": row}
+
+
 class CreateTransporterOfferArgs(BaseModel):
     request_id: str = Field(min_length=4, max_length=32)
     price_inr: float | None = Field(default=None, gt=0)
@@ -170,6 +188,7 @@ MAKERS = [
     ("get_market_stats", "Counts of active trips and pending shipments visible to the caller.", MarketStatsArgs, _market_stats, True),
     ("create_shipment_request", "Shipper asks for a truck: inserts a PENDING request.", CreateShipmentRequestArgs, _create_shipment_request, False),
     ("create_transporter_offer", "Transporter offers on a shipment: inserts a PENDING offer.", CreateTransporterOfferArgs, _create_transporter_offer, False),
+    ("create_trip", "Trucker posts an available trip: inserts an active trip.", CreateTripArgs, _create_trip, False),
     ("accept_offer", "Transporter accepts a pending offer.", AcceptOfferArgs, _accept_offer, False),
     ("confirm_request", "Shipper confirms a pending request (booking confirmed).", ConfirmRequestArgs, _confirm_request, False),
     ("send_notification", "Insert a notification row.", SendNotificationArgs, _send_notification, False),

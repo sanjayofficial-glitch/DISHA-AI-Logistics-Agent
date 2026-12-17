@@ -81,6 +81,7 @@ def all_tools_for_action(action: str) -> list[str]:
         "find_truck": ["search_trips", "get_market_stats"],
         "find_load": ["search_shipments", "get_market_stats"],
         "create_request": ["create_shipment_request"],
+        "create_trip": ["create_trip"],
         "send_offer": ["create_transporter_offer"],
         "accept_offer": ["accept_offer"],
         "confirm_request": ["confirm_request"],

@@ -37,7 +37,7 @@ from ._shared import (
 # --- Shipper Intake structured output schema ------------------------------
 
 SHIPPER_INTAKE_SCHEMA = {
-    "action": "find_truck|find_load|create_request|send_offer|accept_offer|confirm_request|remember|track|help|chat",
+    "action": "find_truck|find_load|create_request|create_trip|send_offer|accept_offer|confirm_request|remember|track|help|chat",
     "origin": "string|null",
     "destination": "string|null",
     "goods": "string|null",
@@ -59,7 +59,7 @@ SHIPPER_INTAKE_PROMPT = """You are the Shipper Intake Agent for DISHA, a logisti
 Extract a structured shipment intent from the user's freight request. Return ONLY a JSON object matching the provided schema.
 
 Rules:
-- If the user is asking to find trucks, find loads, create a request, send an offer, accept an offer, or confirm a request, set "action" accordingly.
+- If the user is asking to find trucks, find loads, create a request, post their own trip (trucker vehicle availability), send an offer, accept an offer, or confirm a request, set "action" accordingly ("create_trip" for posting a trip).
 - If essential fields are missing for the action, set "clarification" to ONE short question and leave other fields null.
 - Handle Hinglish/Indian English: "kal" = tomorrow, "aaj" = today, "parso" = day after tomorrow, "se" = from, "to" = to.
 - Never invent marketplace results. If you cannot determine the intent, set action to "chat" and clarification to a helpful question.
@@ -68,7 +68,7 @@ Rules:
 """
 
 _ALLOWED_ACTIONS = {
-    "find_truck", "find_load", "create_request", "send_offer",
+    "find_truck", "find_load", "create_request", "create_trip", "send_offer",
     "accept_offer", "confirm_request", "remember", "track", "help", "chat",
 }
 
@@ -109,7 +109,7 @@ def _map_demo_plan_to_intent(plan: dict) -> dict:
 
 
 _FREIGHT_ACTIONS = {
-    "find_truck", "find_load", "create_request",
+    "find_truck", "find_load", "create_request", "create_trip",
     "send_offer", "accept_offer", "confirm_request",
 }
 
@@ -290,6 +290,16 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
     if _awaiting and isinstance(previous, dict) and previous.get("action") in _FREIGHT_ACTIONS:
         if intent.get("action") in ("chat", None):
             intent["action"] = previous.get("action")
+        # Slot answers to a pending write flow ("Rourkela", "Delhi") are
+        # extracted as fresh searches; keep the pending write action so
+        # the sequence completes instead of restarting as a search.
+        if (
+            previous.get("action") in ("create_trip", "create_request", "send_offer")
+            and intent.get("action") in ("find_truck", "find_load", "chat")
+            and len(detected) <= 1
+            and len(message.split()) <= 6
+        ):
+            intent["action"] = previous.get("action")
         # Price answer after a load selection ("50000", "pachaas hazaar"):
         # extraction alone reads it as a fresh find_truck, but in context
         # it is the offer price for the previously selected load.
@@ -301,9 +311,33 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                 intent["clarification"] = None
         if intent.get("action") in _FREIGHT_ACTIONS:
             prev_missing = previous.get("missing_fields") or []
+            if not detected and len(message.split()) <= 6:
+                # Unknown-city slot answer ("delhi", "delhi bhejna hai"):
+                # the user DID answer the pending route question, the city
+                # just is not in our fixture. Take their words (minus
+                # filler) as that city instead of looping the question.
+                _filler = {
+                    "mujhe", "mujhko", "mera", "meri", "hai", "me", "mein",
+                    "se", "tak", "ko", "ke", "liye", "bhejna", "bhejta",
+                    "bhejni", "truck", "load", "trip", "chahiye", "ek",
+                }
+                _words = [
+                    w.strip(".,!?;:") for w in message.lower().split()
+                    if w.strip(".,!?;:") not in _filler
+                ]
+                if _words:
+                    _candidate = " ".join(_words)
+                    _titled = _candidate if any("\u0900" <= ch <= "\u097f" for ch in _candidate) else _candidate.title()
+                    if "origin" in prev_missing:
+                        intent["origin"] = _titled
+                    elif "destination" in prev_missing:
+                        intent["destination"] = _titled
             if len(detected) == 1:
                 city = detected[0]
-                if "origin" in prev_missing:
+                # Origin already filled? Then any new city is the destination.
+                if intent.get("origin") and not intent.get("destination"):
+                    intent["destination"] = city
+                elif "origin" in prev_missing:
                     intent["origin"] = city
                     if not intent.get("destination") or intent.get("destination") == city:
                         intent["destination"] = previous.get("destination")
@@ -317,12 +351,21 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                 if not intent.get(field) and previous.get(field):
                     intent[field] = previous.get(field)
 
+        # Price answer after a load selection ("50000", "pachaas hazaar"):
+        # the customer is answering the "what price?" question.
+        if intent.get("action") == "send_offer" and not intent.get("budget_inr"):
+            _price = _money_in_message(message)
+            if _price:
+                intent["budget_inr"] = _price
+                intent["clarification"] = None
+                intent["missing_fields"] = []
+
     # Recompute route completeness for search actions, role-aware:
     # - trucker + find_load: only the truck's current city is required;
     #   destination is "anywhere" (loads leaving that city).
     # - browse/anywhere requests: nothing is required, list first.
     # - shipper + find_truck: both route ends required.
-    if intent.get("action") in ("find_truck", "find_load"):
+    if intent.get("action") in ("find_truck", "find_load", "create_trip"):
         browse = bool(intent.get("browse"))
         missing = []
         if browse:

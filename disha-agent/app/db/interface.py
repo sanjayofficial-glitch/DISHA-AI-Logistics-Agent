@@ -163,6 +163,10 @@ class MarketplaceStore(ABC):
         ...
 
     @abstractmethod
+    def create_trip(self, payload: dict) -> dict:
+        """Trucker posts an available trip (vehicle + route + capacity)."""
+
+    @abstractmethod
     def send_notification(self, user_id: str, type_: str, title: str, body: str) -> dict:
         ...
 

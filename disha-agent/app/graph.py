@@ -83,7 +83,7 @@ def _build_graph(checkpointer):
             return END
         if action in ("find_truck", "find_load"):
             return "ls03_address_normalization"
-        if action in ("create_request", "send_offer", "accept_offer", "confirm_request"):
+        if action in ("create_request", "create_trip", "send_offer", "accept_offer", "confirm_request"):
             return "ls03_address_normalization"
         return END
 
@@ -101,7 +101,7 @@ def _build_graph(checkpointer):
             return "ls05_matchmaker"
         if action == "confirm_request":
             return "ls06_booking_confirmation"
-        if action in ("create_request", "send_offer", "accept_offer"):
+        if action in ("create_request", "create_trip", "send_offer", "accept_offer"):
             return "coordinate"
         return END
 

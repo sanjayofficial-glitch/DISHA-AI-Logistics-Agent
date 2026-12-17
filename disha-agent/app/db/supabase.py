@@ -138,6 +138,18 @@ class SupabaseStore(MarketplaceStore):
             "created_at": utcnow(),
         })
 
+    def create_trip(self, payload: dict) -> dict:
+        return self._insert("trips", {
+            "transporter_user_id": payload["transporter_user_id"],
+            "origin_city": _norm_city(payload.get("origin")),
+            "destination_city": _norm_city(payload.get("destination")),
+            "departure_date": str(payload.get("departure_date") or "") or None,
+            "capacity_tonnes": payload.get("capacity_tonnes") or payload.get("weight_tonnes"),
+            "price_per_tonne": payload.get("price_per_tonne") or payload.get("budget_inr"),
+            "vehicle_type": str(payload.get("vehicle_type") or ""),
+            "status": "active",
+        })
+
     def create_transporter_offer(self, payload: dict) -> dict:
         return self._insert("shipment_requests", {
             "request_id": payload["request_id"],

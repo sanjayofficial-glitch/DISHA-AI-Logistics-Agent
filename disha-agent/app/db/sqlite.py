@@ -277,6 +277,32 @@ class SQLiteStore(MarketplaceStore):
         )
         return self.get_request(rid) or row
 
+    def create_trip(self, payload: dict) -> dict:
+        tid = f"TRIP-{uuid.uuid4().hex[:8].upper()}"
+        row = {
+            "id": tid,
+            "transporter_user_id": payload["transporter_user_id"],
+            "origin_city": _norm_city(payload.get("origin")),
+            "destination_city": _norm_city(payload.get("destination")),
+            "departure_date": str(payload.get("departure_date") or ""),
+            "capacity_tonnes": payload.get("capacity_tonnes") or payload.get("weight_tonnes"),
+            "price_per_tonne": payload.get("price_per_tonne") or payload.get("budget_inr"),
+            "vehicle_type": str(payload.get("vehicle_type") or ""),
+            "reliability_score": 0.8,
+            "status": "active",
+            "note": "[DEMO] synthetic trip",
+            "source": "synthetic_seed_data",
+        }
+        self._exec(
+            "INSERT INTO trips (id, transporter_user_id, origin_city, destination_city, "
+            "departure_date, capacity_tonnes, price_per_tonne, vehicle_type, "
+            "reliability_score, status, note, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            tuple(row[k] for k in ("id", "transporter_user_id", "origin_city", "destination_city",
+                                    "departure_date", "capacity_tonnes", "price_per_tonne",
+                                    "vehicle_type", "reliability_score", "status", "note", "source")),
+        )
+        return self.get_trip(tid) or row
+
     def create_transporter_offer(self, payload: dict) -> dict:
         oid = f"OFF-{uuid.uuid4().hex[:8].upper()}"
         row = {

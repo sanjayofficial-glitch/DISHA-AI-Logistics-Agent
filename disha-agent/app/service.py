@@ -217,7 +217,9 @@ class AgentService:
             "thread_id": thread_id,
             "status": result.get("status", "ok"),
             "reply": result.get("reply", ""),
-            "clarification": result.get("clarification") or None,
+            "clarification": result.get("clarification")
+            or (result.get("intent") or {}).get("clarification")
+            or None,
             "provider": result.get("provider", ""),
             "llm_provider": result.get("llm_provider") or result.get("provider", ""),
             "stt_provider": result.get("stt_provider") or "",

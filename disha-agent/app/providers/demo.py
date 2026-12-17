@@ -279,6 +279,50 @@ class DemoProvider(BaseProvider):
             intent["action"] = "help"
             return intent
 
+        # --- explicit post-trip command (trucker) --------------------------
+        if any(k in text for k in ("trip post", "post trip", "meri trip", "trip banao",
+                                   "trip daalo", "trip create", "apni trip")):
+            origin, destination = _find_location(text)
+            if origin and origin == destination:
+                # Single city mentioned: treat as origin for now; the
+                # multi-turn merge assigns it correctly by direction words.
+                destination = None
+            weight = _extract_weight(text)
+            date_ = _extract_date(text)
+            vehicle = _extract_vehicle(text)
+            budget = _extract_budget(text)
+            missing = []
+            if not origin:
+                missing.append("origin")
+            if not destination:
+                missing.append("destination")
+            intent["action"] = "create_trip"
+            if origin:
+                intent["origin"] = origin
+            if destination:
+                intent["destination"] = destination
+            if weight is not None:
+                intent["weight_tonnes"] = weight
+            if date_:
+                intent["pickup_date"] = date_
+            if vehicle:
+                intent["vehicle_type"] = vehicle
+            if budget is not None:
+                intent["budget_inr"] = budget
+            if missing:
+                intent["missing_fields"] = missing
+                intent["clarification"] = (
+                    "Loading kahan se hai? (Where is pickup?)"
+                    if "origin" in missing
+                    else "Delivery kahan tak hai? (Where is delivery?)"
+                )
+                return intent
+            intent["summary"] = (
+                f"Post trip {origin} → {destination} ({weight:g}t)"
+                if weight is not None else f"Post trip {origin} → {destination}"
+            )
+            return intent
+
         # --- explicit create-request command ------------------------------
         if any(k in text for k in ("create a request", "create request", "new request",
                                    "shipment request", "request banao", "request create karo")):

@@ -1,6 +1,432 @@
 {
   "cities": [
     {
+      "canonical": "Ahmedabad",
+      "aliases": [
+        "ahmedabad",
+        "अहमदाबाद"
+      ],
+      "state": "Gujarat",
+      "pincode": "380001"
+    },
+    {
+      "canonical": "Angul",
+      "aliases": [
+        "angul",
+        "angul district",
+        "अंगुल"
+      ],
+      "state": "Odisha",
+      "pincode": "759122"
+    },
+    {
+      "canonical": "Asansol",
+      "aliases": [
+        "asansol",
+        "asnasol",
+        "आसनसोल"
+      ],
+      "state": "West Bengal",
+      "pincode": "713301"
+    },
+    {
+      "canonical": "Balasore",
+      "aliases": [
+        "balasore",
+        "baleswar",
+        "baleshwar",
+        "balasor",
+        "बालासोर"
+      ],
+      "state": "Odisha",
+      "pincode": "756001"
+    },
+    {
+      "canonical": "Bengaluru",
+      "aliases": [
+        "bengaluru",
+        "bangalore",
+        "बेंगलुरु",
+        "बैंगलोर"
+      ],
+      "state": "Karnataka",
+      "pincode": "560001"
+    },
+    {
+      "canonical": "Berhampur",
+      "aliases": [
+        "berhampur",
+        "brahmapur",
+        "berhampore",
+        "bahrampur",
+        "बेहरामपुर"
+      ],
+      "state": "Odisha",
+      "pincode": "760001"
+    },
+    {
+      "canonical": "Bhilai",
+      "aliases": [
+        "bhilai",
+        "bhilaii",
+        "भिलाई"
+      ],
+      "state": "Chhattisgarh",
+      "pincode": "490001"
+    },
+    {
+      "canonical": "Bhopal",
+      "aliases": [
+        "bhopal",
+        "भोपाल"
+      ],
+      "state": "Madhya Pradesh",
+      "pincode": "462001"
+    },
+    {
+      "canonical": "Bhubaneswar",
+      "aliases": [
+        "bhubaneswar",
+        "bhubaneswar city",
+        "bbsr",
+        "bhubanesvar",
+        "bhuvneshwar",
+        "भुवनेश्वर"
+      ],
+      "state": "Odisha",
+      "pincode": "751001"
+    },
+    {
+      "canonical": "Bilaspur",
+      "aliases": [
+        "bilaspur",
+        "bilaspurr",
+        "बिलासपुर"
+      ],
+      "state": "Chhattisgarh",
+      "pincode": "495001"
+    },
+    {
+      "canonical": "Bokaro",
+      "aliases": [
+        "bokaro",
+        "बोकारो"
+      ],
+      "state": "Jharkhand",
+      "pincode": "827001"
+    },
+    {
+      "canonical": "Chandigarh",
+      "aliases": [
+        "chandigarh",
+        "चंडीगढ़"
+      ],
+      "state": "Chandigarh",
+      "pincode": "160001"
+    },
+    {
+      "canonical": "Chennai",
+      "aliases": [
+        "chennai",
+        "madras",
+        "चेन्नई",
+        "मद्रास"
+      ],
+      "state": "Tamil Nadu",
+      "pincode": "600001"
+    },
+    {
+      "canonical": "Cuttack",
+      "aliases": [
+        "cuttack",
+        "cuttak",
+        "katak",
+        "कटक"
+      ],
+      "state": "Odisha",
+      "pincode": "753001"
+    },
+    {
+      "canonical": "Daltonganj",
+      "aliases": [
+        "daltonganj",
+        "medininagar",
+        "डालटनगंज"
+      ],
+      "state": "Jharkhand",
+      "pincode": "822101"
+    },
+    {
+      "canonical": "Darbhanga",
+      "aliases": [
+        "darbhanga",
+        "दरभंगा"
+      ],
+      "state": "Bihar",
+      "pincode": "846004"
+    },
+    {
+      "canonical": "Delhi",
+      "aliases": [
+        "delhi",
+        "dilli",
+        "new delhi",
+        "दिल्ली",
+        "नई दिल्ली"
+      ],
+      "state": "Delhi",
+      "pincode": "110001"
+    },
+    {
+      "canonical": "Dhanbad",
+      "aliases": [
+        "dhanbad",
+        "dhanbaad",
+        "धनबाद"
+      ],
+      "state": "Jharkhand",
+      "pincode": "826001"
+    },
+    {
+      "canonical": "Durgapur",
+      "aliases": [
+        "durgapur",
+        "durgapoor",
+        "दुर्गापुर"
+      ],
+      "state": "West Bengal",
+      "pincode": "713201"
+    },
+    {
+      "canonical": "Gaya",
+      "aliases": [
+        "gaya",
+        "गया"
+      ],
+      "state": "Bihar",
+      "pincode": "823001"
+    },
+    {
+      "canonical": "Giridih",
+      "aliases": [
+        "giridih",
+        "गिरिडीह"
+      ],
+      "state": "Jharkhand",
+      "pincode": "815301"
+    },
+    {
+      "canonical": "Gorakhpur",
+      "aliases": [
+        "gorakhpur",
+        "गोरखपुर"
+      ],
+      "state": "Uttar Pradesh",
+      "pincode": "273001"
+    },
+    {
+      "canonical": "Guwahati",
+      "aliases": [
+        "guwahati",
+        "गुवाहाटी"
+      ],
+      "state": "Assam",
+      "pincode": "781001"
+    },
+    {
+      "canonical": "Hazaribagh",
+      "aliases": [
+        "hazaribagh",
+        "हजारीबाग"
+      ],
+      "state": "Jharkhand",
+      "pincode": "825301"
+    },
+    {
+      "canonical": "Hyderabad",
+      "aliases": [
+        "hyderabad",
+        "हैदराबाद"
+      ],
+      "state": "Telangana",
+      "pincode": "500001"
+    },
+    {
+      "canonical": "Indore",
+      "aliases": [
+        "indore",
+        "इंदौर"
+      ],
+      "state": "Madhya Pradesh",
+      "pincode": "452001"
+    },
+    {
+      "canonical": "Jaipur",
+      "aliases": [
+        "jaipur",
+        "जयपुर"
+      ],
+      "state": "Rajasthan",
+      "pincode": "302001"
+    },
+    {
+      "canonical": "Jamshedpur",
+      "aliases": [
+        "jamshedpur",
+        "tatanagar",
+        "jamsedpur",
+        "jamshedpr",
+        "जमशेदपुर"
+      ],
+      "state": "Jharkhand",
+      "pincode": "831001"
+    },
+    {
+      "canonical": "Jharsuguda",
+      "aliases": [
+        "jharsuguda",
+        "jhar su guda",
+        "jharsuguda city",
+        "jharsugda",
+        "झारसुगुड़ा"
+      ],
+      "state": "Odisha",
+      "pincode": "768201"
+    },
+    {
+      "canonical": "Kanpur",
+      "aliases": [
+        "kanpur",
+        "कानपुर"
+      ],
+      "state": "Uttar Pradesh",
+      "pincode": "208001"
+    },
+    {
+      "canonical": "Kochi",
+      "aliases": [
+        "kochi",
+        "cochin",
+        "कोच्चि"
+      ],
+      "state": "Kerala",
+      "pincode": "682001"
+    },
+    {
+      "canonical": "Kolkata",
+      "aliases": [
+        "kolkata",
+        "calcutta",
+        "kolkatta",
+        "calcatta",
+        "kolkatha",
+        "कोलकाता"
+      ],
+      "state": "West Bengal",
+      "pincode": "700001"
+    },
+    {
+      "canonical": "Lucknow",
+      "aliases": [
+        "lucknow",
+        "लखनऊ"
+      ],
+      "state": "Uttar Pradesh",
+      "pincode": "226001"
+    },
+    {
+      "canonical": "Ludhiana",
+      "aliases": [
+        "ludhiana",
+        "लुधियाना"
+      ],
+      "state": "Punjab",
+      "pincode": "141001"
+    },
+    {
+      "canonical": "Mumbai",
+      "aliases": [
+        "mumbai",
+        "bombay",
+        "मुंबई",
+        "बॉम्बे"
+      ],
+      "state": "Maharashtra",
+      "pincode": "400001"
+    },
+    {
+      "canonical": "Muzaffarpur",
+      "aliases": [
+        "muzaffarpur",
+        "मुजफ्फरपुर"
+      ],
+      "state": "Bihar",
+      "pincode": "842001"
+    },
+    {
+      "canonical": "Nagpur",
+      "aliases": [
+        "nagpur",
+        "nagpoor",
+        "नागपुर"
+      ],
+      "state": "Maharashtra",
+      "pincode": "440001"
+    },
+    {
+      "canonical": "Paradip",
+      "aliases": [
+        "paradip",
+        "paradeep",
+        "paradeep port",
+        "पारादीप"
+      ],
+      "state": "Odisha",
+      "pincode": "754142"
+    },
+    {
+      "canonical": "Patna",
+      "aliases": [
+        "patna",
+        "patnaa",
+        "पटना"
+      ],
+      "state": "Bihar",
+      "pincode": "800001"
+    },
+    {
+      "canonical": "Pune",
+      "aliases": [
+        "pune",
+        "पुणे"
+      ],
+      "state": "Maharashtra",
+      "pincode": "411001"
+    },
+    {
+      "canonical": "Raipur",
+      "aliases": [
+        "raipur",
+        "raipurr",
+        "रायपुर"
+      ],
+      "state": "Chhattisgarh",
+      "pincode": "492001"
+    },
+    {
+      "canonical": "Ranchi",
+      "aliases": [
+        "ranchi",
+        "ranchi city",
+        "ranachi",
+        "ranchii",
+        "रांची",
+        "राँची"
+      ],
+      "state": "Jharkhand",
+      "pincode": "834001"
+    },
+    {
       "canonical": "Rourkela",
       "aliases": [
         "rourkela",
@@ -18,212 +444,6 @@
       "pincode": "769001"
     },
     {
-      "canonical": "Ranchi",
-      "aliases": [
-        "ranchi",
-        "ranchi city",
-        "ranachi",
-        "ranchii",
-        "रांची",
-        "राँची"
-      ],
-      "state": "Jharkhand",
-      "pincode": "834001"
-    },
-    {
-      "canonical": "Kolkata",
-      "aliases": [
-        "kolkata",
-        "calcutta",
-        "kolkatta",
-        "calcatta",
-        "kolkatha",
-        "कोलकाता"
-      ],
-      "state": "West Bengal",
-      "pincode": "700001"
-    },
-    {
-      "canonical": "Jamshedpur",
-      "aliases": [
-        "jamshedpur",
-        "tatanagar",
-        "jamsedpur",
-        "jamshedpr",
-        "जमशेदपुर"
-      ],
-      "state": "Jharkhand",
-      "pincode": "831001"
-    },
-    {
-      "canonical": "Bhubaneswar",
-      "aliases": [
-        "bhubaneswar",
-        "bhubaneswar city",
-        "bbsr",
-        "bhubanesvar",
-        "bhuvneshwar",
-        "भुवनेश्वर"
-      ],
-      "state": "Odisha",
-      "pincode": "751001"
-    },
-    {
-      "canonical": "Cuttack",
-      "aliases": [
-        "cuttack",
-        "cuttak",
-        "katak",
-        "कटक"
-      ],
-      "state": "Odisha",
-      "pincode": "753001"
-    },
-    {
-      "canonical": "Patna",
-      "aliases": [
-        "patna",
-        "patnaa",
-        "पटना"
-      ],
-      "state": "Bihar",
-      "pincode": "800001"
-    },
-    {
-      "canonical": "Siliguri",
-      "aliases": [
-        "siliguri",
-        "siligudi",
-        "सिलीगुड़ी",
-        "silguri"
-      ],
-      "state": "West Bengal",
-      "pincode": "734001"
-    },
-    {
-      "canonical": "Durgapur",
-      "aliases": [
-        "durgapur",
-        "durgapoor",
-        "दुर्गापुर"
-      ],
-      "state": "West Bengal",
-      "pincode": "713201"
-    },
-    {
-      "canonical": "Asansol",
-      "aliases": [
-        "asansol",
-        "asnasol",
-        "आसनसोल"
-      ],
-      "state": "West Bengal",
-      "pincode": "713301"
-    },
-    {
-      "canonical": "Paradip",
-      "aliases": [
-        "paradip",
-        "paradeep",
-        "paradeep port",
-        "पारादीप"
-      ],
-      "state": "Odisha",
-      "pincode": "754142"
-    },
-    {
-      "canonical": "Nagpur",
-      "aliases": [
-        "nagpur",
-        "nagpoor",
-        "नागपुर"
-      ],
-      "state": "Maharashtra",
-      "pincode": "440001"
-    },
-    {
-      "canonical": "Raipur",
-      "aliases": [
-        "raipur",
-        "raipurr",
-        "रायपुर"
-      ],
-      "state": "Chhattisgarh",
-      "pincode": "492001"
-    },
-    {
-      "canonical": "Bhilai",
-      "aliases": [
-        "bhilai",
-        "bhilaii",
-        "भिलाई"
-      ],
-      "state": "Chhattisgarh",
-      "pincode": "490001"
-    },
-    {
-      "canonical": "Bilaspur",
-      "aliases": [
-        "bilaspur",
-        "bilaspurr",
-        "बिलासपुर"
-      ],
-      "state": "Chhattisgarh",
-      "pincode": "495001"
-    },
-    {
-      "canonical": "Gaya",
-      "aliases": [
-        "gaya",
-        "गया"
-      ],
-      "state": "Bihar",
-      "pincode": "823001"
-    },
-    {
-      "canonical": "Dhanbad",
-      "aliases": [
-        "dhanbad",
-        "dhanbaad",
-        "धनबाद"
-      ],
-      "state": "Jharkhand",
-      "pincode": "826001"
-    },
-    {
-      "canonical": "Bokaro",
-      "aliases": [
-        "bokaro",
-        "बोकारो"
-      ],
-      "state": "Jharkhand",
-      "pincode": "827001"
-    },
-    {
-      "canonical": "Balasore",
-      "aliases": [
-        "balasore",
-        "baleswar",
-        "baleshwar",
-        "balasor",
-        "बालासोर"
-      ],
-      "state": "Odisha",
-      "pincode": "756001"
-    },
-    {
-      "canonical": "Berhampur",
-      "aliases": [
-        "berhampur",
-        "brahmapur",
-        "berhampore",
-        "bahrampur",
-        "बेहरामपुर"
-      ],
-      "state": "Odisha",
-      "pincode": "760001"
-    },
-    {
       "canonical": "Sambalpur",
       "aliases": [
         "sambalpur",
@@ -237,26 +457,45 @@
       "pincode": "768001"
     },
     {
-      "canonical": "Jharsuguda",
+      "canonical": "Siliguri",
       "aliases": [
-        "jharsuguda",
-        "jhar su guda",
-        "jharsuguda city",
-        "jharsugda",
-        "झारसुगुड़ा"
+        "siliguri",
+        "siligudi",
+        "सिलीगुड़ी",
+        "silguri"
       ],
-      "state": "Odisha",
-      "pincode": "768201"
+      "state": "West Bengal",
+      "pincode": "734001"
     },
     {
-      "canonical": "Angul",
+      "canonical": "Surat",
       "aliases": [
-        "angul",
-        "angul district",
-        "अंगुल"
+        "surat",
+        "सूरत"
       ],
-      "state": "Odisha",
-      "pincode": "759122"
+      "state": "Gujarat",
+      "pincode": "395001"
+    },
+    {
+      "canonical": "Varanasi",
+      "aliases": [
+        "varanasi",
+        "banaras",
+        "वाराणसी",
+        "बनारस"
+      ],
+      "state": "Uttar Pradesh",
+      "pincode": "221001"
+    },
+    {
+      "canonical": "Visakhapatnam",
+      "aliases": [
+        "visakhapatnam",
+        "vizag",
+        "विशाखापत्तनम"
+      ],
+      "state": "Andhra Pradesh",
+      "pincode": "530001"
     }
   ]
 }

@@ -1,0 +1,482 @@
+{
+  ".github/workflows/ci.yml": {
+    "mtime": 1796411637.321584,
+    "seen": 1796437640.3227684,
+    "ast_hash": "bdb2e587cc687f463db55c8ed4eabc30",
+    "semantic_hash": "bdb2e587cc687f463db55c8ed4eabc30"
+  },
+  "disha-agent/app/__init__.py": {
+    "mtime": 1796331359.3307714,
+    "seen": 1796437640.3227684,
+    "ast_hash": "672462ea053291362673a97c4acee7e7",
+    "semantic_hash": "672462ea053291362673a97c4acee7e7"
+  },
+  "disha-agent/app/auth.py": {
+    "mtime": 1796331359.3307714,
+    "seen": 1796437640.3227684,
+    "ast_hash": "b93ae1c354dd12fde8e5ea71f8c99a24",
+    "semantic_hash": "b93ae1c354dd12fde8e5ea71f8c99a24"
+  },
+  "disha-agent/app/config.py": {
+    "mtime": 1796336978.2642615,
+    "seen": 1796437640.3227684,
+    "ast_hash": "bf5ca92d03f447002c351377529d733e",
+    "semantic_hash": "bf5ca92d03f447002c351377529d733e"
+  },
+  "disha-agent/app/context.py": {
+    "mtime": 1796331359.3307714,
+    "seen": 1796437640.3227684,
+    "ast_hash": "6768e87ea3b23acec17ad7c3e7dd4314",
+    "semantic_hash": "6768e87ea3b23acec17ad7c3e7dd4314"
+  },
+  "disha-agent/app/data/cities.json": {
+    "mtime": 1796334106.5249524,
+    "seen": 1796437640.3227684,
+    "ast_hash": "ff311079ffdd1fbace44c3883ad6e62c",
+    "semantic_hash": "ff311079ffdd1fbace44c3883ad6e62c"
+  },
+  "disha-agent/app/database.py": {
+    "mtime": 1796331359.3307714,
+    "seen": 1796437640.3227684,
+    "ast_hash": "971796164ff4246d8dff7e32f4faf3b8",
+    "semantic_hash": "971796164ff4246d8dff7e32f4faf3b8"
+  },
+  "disha-agent/app/events.py": {
+    "mtime": 1796411731.7339368,
+    "seen": 1796437640.3227684,
+    "ast_hash": "588f1fd39ba9190f929eed414655049c",
+    "semantic_hash": "588f1fd39ba9190f929eed414655049c"
+  },
+  "disha-agent/app/graph.py": {
+    "mtime": 1796336533.482387,
+    "seen": 1796437640.3227684,
+    "ast_hash": "de85bb7946d2565966eed1e1eda31973",
+    "semantic_hash": "de85bb7946d2565966eed1e1eda31973"
+  },
+  "disha-agent/app/logging_config.py": {
+    "mtime": 1796331359.3423853,
+    "seen": 1796437640.3227684,
+    "ast_hash": "2247b1261c365cfaf0a98ffa0a0f22d6",
+    "semantic_hash": "2247b1261c365cfaf0a98ffa0a0f22d6"
+  },
+  "disha-agent/app/main.py": {
+    "mtime": 1796331359.3438954,
+    "seen": 1796437640.3227684,
+    "ast_hash": "b47d0723c03963c1c2303d2c037c0863",
+    "semantic_hash": "b47d0723c03963c1c2303d2c037c0863"
+  },
+  "disha-agent/app/memory/__init__.py": {
+    "mtime": 1796331359.3438954,
+    "seen": 1796437640.3227684,
+    "ast_hash": "1f106d8760a63fab3cdae7fa93851db9",
+    "semantic_hash": "1f106d8760a63fab3cdae7fa93851db9"
+  },
+  "disha-agent/app/memory/store.py": {
+    "mtime": 1796331359.345906,
+    "seen": 1796437640.3227684,
+    "ast_hash": "f9e949db6fe861a3bddb607353da0b7c",
+    "semantic_hash": "f9e949db6fe861a3bddb607353da0b7c"
+  },
+  "disha-agent/app/nodes/__init__.py": {
+    "mtime": 1796336448.7490275,
+    "seen": 1796437640.3227684,
+    "ast_hash": "afc4b40f8d293c7ddfda9d046e06db9c",
+    "semantic_hash": "afc4b40f8d293c7ddfda9d046e06db9c"
+  },
+  "disha-agent/app/providers/__init__.py": {
+    "mtime": 1796336990.8086586,
+    "seen": 1796437640.3227684,
+    "ast_hash": "97b89dcb0f23fd8c6af216ef1112d933",
+    "semantic_hash": "97b89dcb0f23fd8c6af216ef1112d933"
+  },
+  "disha-agent/app/providers/base.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "d11d928c5f036351a7738ccd0e5e77c9",
+    "semantic_hash": "d11d928c5f036351a7738ccd0e5e77c9"
+  },
+  "disha-agent/app/providers/demo.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "bf18b871e514f0a4d4a451122df14b22",
+    "semantic_hash": "bf18b871e514f0a4d4a451122df14b22"
+  },
+  "disha-agent/app/providers/gemini.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "6a429347f9ac11314acad293eb5883f2",
+    "semantic_hash": "6a429347f9ac11314acad293eb5883f2"
+  },
+  "disha-agent/app/providers/groq.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "7b3432b3ad8538c3266681e9070f3e20",
+    "semantic_hash": "7b3432b3ad8538c3266681e9070f3e20"
+  },
+  "disha-agent/app/providers/ollama.py": {
+    "mtime": 1796334012.2896523,
+    "seen": 1796437640.3227684,
+    "ast_hash": "ee85c9522f76a8ef99b77ecc1f8e803f",
+    "semantic_hash": "ee85c9522f76a8ef99b77ecc1f8e803f"
+  },
+  "disha-agent/app/providers/openrouter.py": {
+    "mtime": 1796336961.0270479,
+    "seen": 1796437640.3227684,
+    "ast_hash": "9e4ba94ae808be8b863a28ca6f040db0",
+    "semantic_hash": "9e4ba94ae808be8b863a28ca6f040db0"
+  },
+  "disha-agent/app/seed/__init__.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "42ddc3c3b71db356e7cfe5c700b63e2e",
+    "semantic_hash": "42ddc3c3b71db356e7cfe5c700b63e2e"
+  },
+  "disha-agent/app/seed/bootstrap.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "86dbefb9bdbcd8631e912520307b6210",
+    "semantic_hash": "86dbefb9bdbcd8631e912520307b6210"
+  },
+  "disha-agent/app/seed/cli.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "da1fbf83f9ae15357a0b60969c6caef6",
+    "semantic_hash": "da1fbf83f9ae15357a0b60969c6caef6"
+  },
+  "disha-agent/app/seed/demo_data.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "519df71a712348e1512649ae3fa86e78",
+    "semantic_hash": "519df71a712348e1512649ae3fa86e78"
+  },
+  "disha-agent/app/service.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "2202239374b4dee77f157c729d492d41",
+    "semantic_hash": "2202239374b4dee77f157c729d492d41"
+  },
+  "disha-agent/app/state.py": {
+    "mtime": 1796336251.3133745,
+    "seen": 1796437640.3227684,
+    "ast_hash": "9a2329c6b15af84f91656cc96e9eb549",
+    "semantic_hash": "9a2329c6b15af84f91656cc96e9eb549"
+  },
+  "disha-agent/app/tools/__init__.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "63a574aa8d677f56652582b936d5ff2a",
+    "semantic_hash": "63a574aa8d677f56652582b936d5ff2a"
+  },
+  "disha-agent/app/tools/compatibility.py": {
+    "mtime": 1796334676.2683723,
+    "seen": 1796437640.3227684,
+    "ast_hash": "5d95f2a5c6ae8acf2af88cf82d073819",
+    "semantic_hash": "5d95f2a5c6ae8acf2af88cf82d073819"
+  },
+  "disha-agent/app/tools/marketplace.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "afcc097dbcab827e77aa3c2fc0a0e1c2",
+    "semantic_hash": "afcc097dbcab827e77aa3c2fc0a0e1c2"
+  },
+  "disha-agent/app/tools/matching.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "cf37a71e09aa42f1d7c4d7a9e1e1130d",
+    "semantic_hash": "cf37a71e09aa42f1d7c4d7a9e1e1130d"
+  },
+  "disha-agent/app/tools/registry.py": {
+    "mtime": 1796331359.347446,
+    "seen": 1796437640.3227684,
+    "ast_hash": "2cda81b07e7dd68abcf0218cdb38c56d",
+    "semantic_hash": "2cda81b07e7dd68abcf0218cdb38c56d"
+  },
+  "disha-agent/supabase/schema.sql": {
+    "mtime": 1796413279.6262085,
+    "seen": 1796437640.3227684,
+    "ast_hash": "4c4298faeed87a72984381af5e768197",
+    "semantic_hash": "4c4298faeed87a72984381af5e768197"
+  },
+  "disha-agent/tests/__init__.py": {
+    "mtime": 1796331359.3603845,
+    "seen": 1796437640.3227684,
+    "ast_hash": "eb9cbb440aa308c3bcf0ab819ae9c9f5",
+    "semantic_hash": "eb9cbb440aa308c3bcf0ab819ae9c9f5"
+  },
+  "disha-agent/tests/conftest.py": {
+    "mtime": 1796331359.3603845,
+    "seen": 1796437640.3227684,
+    "ast_hash": "3388eb815a591732698f8d656bb191e1",
+    "semantic_hash": "3388eb815a591732698f8d656bb191e1"
+  },
+  "disha-agent/tests/test_agents.py": {
+    "mtime": 1796334746.5148609,
+    "seen": 1796437640.3227684,
+    "ast_hash": "9d755a199e1459ee389643ac1694a3a6",
+    "semantic_hash": "9d755a199e1459ee389643ac1694a3a6"
+  },
+  "disha-agent/tests/test_auth.py": {
+    "mtime": 1796331359.3603845,
+    "seen": 1796437640.3227684,
+    "ast_hash": "a17c9f90abbf9d37d7c827b37074235b",
+    "semantic_hash": "a17c9f90abbf9d37d7c827b37074235b"
+  },
+  "disha-agent/tests/test_chat.py": {
+    "mtime": 1796331359.3623972,
+    "seen": 1796437640.3227684,
+    "ast_hash": "a986d1ceb9616bd3871f71eebab3027f",
+    "semantic_hash": "a986d1ceb9616bd3871f71eebab3027f"
+  },
+  "disha-agent/tests/test_events.py": {
+    "mtime": 1796334351.983843,
+    "seen": 1796437640.3227684,
+    "ast_hash": "a2d3d44b0451e0289bdc2db105055e7c",
+    "semantic_hash": "a2d3d44b0451e0289bdc2db105055e7c"
+  },
+  "disha-agent/tests/test_failover.py": {
+    "mtime": 1796334499.1026044,
+    "seen": 1796437640.3227684,
+    "ast_hash": "99bbf71e16c57c044bcc3b670fda11f1",
+    "semantic_hash": "99bbf71e16c57c044bcc3b670fda11f1"
+  },
+  "disha-agent/tests/test_health.py": {
+    "mtime": 1796331359.363593,
+    "seen": 1796437640.3227684,
+    "ast_hash": "6a2baab1abf5fdd79bbc825ab5d94458",
+    "semantic_hash": "6a2baab1abf5fdd79bbc825ab5d94458"
+  },
+  "disha-agent/tests/test_logging.py": {
+    "mtime": 1796331359.363593,
+    "seen": 1796437640.3227684,
+    "ast_hash": "6e7b8743114e61d6a4963d30a85052e5",
+    "semantic_hash": "6e7b8743114e61d6a4963d30a85052e5"
+  },
+  "disha-agent/tests/test_matching.py": {
+    "mtime": 1796331359.363593,
+    "seen": 1796437640.3227684,
+    "ast_hash": "75683e9329b4739e756776d6ec08fb0b",
+    "semantic_hash": "75683e9329b4739e756776d6ec08fb0b"
+  },
+  "disha-agent/tests/test_memory.py": {
+    "mtime": 1796331359.3673315,
+    "seen": 1796437640.3227684,
+    "ast_hash": "286ed716bd9d410f64e369f4847f7d87",
+    "semantic_hash": "286ed716bd9d410f64e369f4847f7d87"
+  },
+  "disha-agent/tests/test_portals.py": {
+    "mtime": 1796331359.3673315,
+    "seen": 1796437640.3227684,
+    "ast_hash": "b30e0b9d538a1b883269776fc1f8b02e",
+    "semantic_hash": "b30e0b9d538a1b883269776fc1f8b02e"
+  },
+  "disha-agent/tests/test_tools.py": {
+    "mtime": 1796331359.3673315,
+    "seen": 1796437640.3227684,
+    "ast_hash": "ba6a2e7a882bda5182dbefabd1fc6333",
+    "semantic_hash": "ba6a2e7a882bda5182dbefabd1fc6333"
+  },
+  "disha-agent/verify_e2e.py": {
+    "mtime": 1796412581.2399917,
+    "seen": 1796437640.3227684,
+    "ast_hash": "8129305026fab1ccceb473d9e0a33383",
+    "semantic_hash": "8129305026fab1ccceb473d9e0a33383"
+  },
+  "frontend/package.json": {
+    "mtime": 1796331359.3796186,
+    "seen": 1796437640.3227684,
+    "ast_hash": "adf40a28820c190a96f972222c5c8d16",
+    "semantic_hash": "adf40a28820c190a96f972222c5c8d16"
+  },
+  "frontend/postcss.config.cjs": {
+    "mtime": 1796331359.3806272,
+    "seen": 1796437640.3227684,
+    "ast_hash": "9a248c780e4c76f85b0f492f63a3d417",
+    "semantic_hash": "9a248c780e4c76f85b0f492f63a3d417"
+  },
+  "frontend/src/App.tsx": {
+    "mtime": 1796412469.8784795,
+    "seen": 1796437640.3227684,
+    "ast_hash": "1907e08bd4dccde2da97ba3f04c7d208",
+    "semantic_hash": "1907e08bd4dccde2da97ba3f04c7d208"
+  },
+  "frontend/src/components/ChatView.tsx": {
+    "mtime": 1796413270.966859,
+    "seen": 1796437640.3227684,
+    "ast_hash": "ffb7612efdc36ac0e8e40c88215cd58e",
+    "semantic_hash": "ffb7612efdc36ac0e8e40c88215cd58e"
+  },
+  "frontend/src/components/CommandCenter.tsx": {
+    "mtime": 1796413233.2296987,
+    "seen": 1796437640.3227684,
+    "ast_hash": "5fbd2dc135b5c1b400c20b4425b3bdf8",
+    "semantic_hash": "5fbd2dc135b5c1b400c20b4425b3bdf8"
+  },
+  "frontend/src/components/DemoBadge.tsx": {
+    "mtime": 1796412452.3352692,
+    "seen": 1796437640.3227684,
+    "ast_hash": "1cfa8f9fde7c6c1e03a1e8df90f4d0fa",
+    "semantic_hash": "1cfa8f9fde7c6c1e03a1e8df90f4d0fa"
+  },
+  "frontend/src/components/DemoLogin.tsx": {
+    "mtime": 1796331359.384614,
+    "seen": 1796437640.3227684,
+    "ast_hash": "891f89209872b574b21a7b43da6c1d11",
+    "semantic_hash": "891f89209872b574b21a7b43da6c1d11"
+  },
+  "frontend/src/components/ShipperPortal.tsx": {
+    "mtime": 1796412650.4704127,
+    "seen": 1796437640.3227684,
+    "ast_hash": "d139cfe3b8e9ce91984f1605b2f2e828",
+    "semantic_hash": "d139cfe3b8e9ce91984f1605b2f2e828"
+  },
+  "frontend/src/components/TruckerPortal.tsx": {
+    "mtime": 1796412669.0415564,
+    "seen": 1796437640.3227684,
+    "ast_hash": "fcdb8edfcc23bffc08b4280c60f0dfd3",
+    "semantic_hash": "fcdb8edfcc23bffc08b4280c60f0dfd3"
+  },
+  "frontend/src/hooks/useVoice.ts": {
+    "mtime": 1796331359.3860395,
+    "seen": 1796437640.3227684,
+    "ast_hash": "5353b02901670a011dd5a0d6b46cc2d4",
+    "semantic_hash": "5353b02901670a011dd5a0d6b46cc2d4"
+  },
+  "frontend/src/lib/api.ts": {
+    "mtime": 1796331359.387814,
+    "seen": 1796437640.3227684,
+    "ast_hash": "1ff7b3f656a2cefb27e6da18a41eb196",
+    "semantic_hash": "1ff7b3f656a2cefb27e6da18a41eb196"
+  },
+  "frontend/src/main.tsx": {
+    "mtime": 1796331359.388426,
+    "seen": 1796437640.3227684,
+    "ast_hash": "2ae127be9b197e4c81c0fcea0b06ae0f",
+    "semantic_hash": "2ae127be9b197e4c81c0fcea0b06ae0f"
+  },
+  "frontend/src/vite-env.d.ts": {
+    "mtime": 1796331359.388426,
+    "seen": 1796437640.3227684,
+    "ast_hash": "8f68c27c3fc38817b2726b20e2d4f1ee",
+    "semantic_hash": "8f68c27c3fc38817b2726b20e2d4f1ee"
+  },
+  "frontend/tailwind.config.ts": {
+    "mtime": 1796412439.4061222,
+    "seen": 1796437640.3227684,
+    "ast_hash": "d6cd999bf1e29529f612a11189e8df36",
+    "semantic_hash": "d6cd999bf1e29529f612a11189e8df36"
+  },
+  "frontend/tsconfig.json": {
+    "mtime": 1796331359.3894343,
+    "seen": 1796437640.3227684,
+    "ast_hash": "c66aa24ffc6e9dd4c669b2b710731b21",
+    "semantic_hash": "c66aa24ffc6e9dd4c669b2b710731b21"
+  },
+  "frontend/vite.config.ts": {
+    "mtime": 1796331359.3907664,
+    "seen": 1796437640.3227684,
+    "ast_hash": "9bf60514fc560ec5ece1cc98ea92777e",
+    "semantic_hash": "9bf60514fc560ec5ece1cc98ea92777e"
+  },
+  ".kilo/plans/1796338909021-disha-ui-redesign.md": {
+    "mtime": 1796339186.5773864,
+    "seen": 1796437640.3227684,
+    "ast_hash": "c2cef2dd4bcc3cdc293ce0f2cf126eb1",
+    "semantic_hash": "c2cef2dd4bcc3cdc293ce0f2cf126eb1"
+  },
+  "DISHA_AUDIT_REPORT.md": {
+    "mtime": 1796333505.778412,
+    "seen": 1796437640.3227684,
+    "ast_hash": "0b91d8af36f61342e97c398a82e59a07",
+    "semantic_hash": "0b91d8af36f61342e97c398a82e59a07"
+  },
+  "DISHA_Free_Build_Playbook.md": {
+    "mtime": 1796331359.3307714,
+    "seen": 1796437640.3227684,
+    "ast_hash": "d596cf200332b53f29ee048510fa12b1",
+    "semantic_hash": "d596cf200332b53f29ee048510fa12b1"
+  },
+  "DISHA_IMPLEMENTATION_PLAN_ZERO_BUDGET.md": {
+    "mtime": 1796333770.1365986,
+    "seen": 1796437640.3227684,
+    "ast_hash": "5dfe9e8b4ba82d44892c81b14c42669d",
+    "semantic_hash": "5dfe9e8b4ba82d44892c81b14c42669d"
+  },
+  "DISHA_ZERO_BUDGET_POLICY.md": {
+    "mtime": 1796333676.9139657,
+    "seen": 1796437640.3227684,
+    "ast_hash": "28599ca19af477986a6d2a339425d0c9",
+    "semantic_hash": "28599ca19af477986a6d2a339425d0c9"
+  },
+  "README.md": {
+    "mtime": 1796331359.3307714,
+    "seen": 1796437640.3227684,
+    "ast_hash": "c9eef593d13b7d73dbe212e52d118156",
+    "semantic_hash": "c9eef593d13b7d73dbe212e52d118156"
+  },
+  "disha-agent/README.md": {
+    "mtime": 1796331359.3307714,
+    "seen": 1796437640.3227684,
+    "ast_hash": "0c40d87755fc73f9ae6952e1c167a3ee",
+    "semantic_hash": "0c40d87755fc73f9ae6952e1c167a3ee"
+  },
+  "docs/disha/DAY_ZERO_CHECKLIST.md": {
+    "mtime": 1796331359.3693504,
+    "seen": 1796437640.3227684,
+    "ast_hash": "87d7bac00d58d1d2bb90f8e6b5126e58",
+    "semantic_hash": "87d7bac00d58d1d2bb90f8e6b5126e58"
+  },
+  "docs/disha/DISHA_ARCHITECTURE.md": {
+    "mtime": 1796337062.0413451,
+    "seen": 1796437640.3227684,
+    "ast_hash": "bd0a81be1ce229de85b0d4dc981920f6",
+    "semantic_hash": "bd0a81be1ce229de85b0d4dc981920f6"
+  },
+  "docs/disha/DISHA_DEPLOYMENT_GUIDE.md": {
+    "mtime": 1796331359.3693504,
+    "seen": 1796437640.3227684,
+    "ast_hash": "ab521ddfaccb0b9b1a7108884211d9c6",
+    "semantic_hash": "ab521ddfaccb0b9b1a7108884211d9c6"
+  },
+  "docs/disha/DISHA_IMPLEMENTATION_PLAN.md": {
+    "mtime": 1796337079.426658,
+    "seen": 1796437640.3227684,
+    "ast_hash": "8238dcc4d75d30d5f3116a158b3a746f",
+    "semantic_hash": "8238dcc4d75d30d5f3116a158b3a746f"
+  },
+  "docs/disha/DISHA_QA_REPORT.md": {
+    "mtime": 1796331359.3693504,
+    "seen": 1796437640.3227684,
+    "ast_hash": "55a6e528a2cf6d1ade83e23756f17359",
+    "semantic_hash": "55a6e528a2cf6d1ade83e23756f17359"
+  },
+  "docs/disha/DISHA_REPOSITORY_AUDIT.md": {
+    "mtime": 1796331359.3693504,
+    "seen": 1796437640.3227684,
+    "ast_hash": "bcfe16f5b06188f36a67120de6ebdd3c",
+    "semantic_hash": "bcfe16f5b06188f36a67120de6ebdd3c"
+  },
+  "docs/disha/DISHA_RISK_REGISTER.md": {
+    "mtime": 1796331359.3693504,
+    "seen": 1796437640.3227684,
+    "ast_hash": "24bbe819c2244623aa202335b2201420",
+    "semantic_hash": "24bbe819c2244623aa202335b2201420"
+  },
+  "docs/disha/DISHA_SECURITY_REPORT.md": {
+    "mtime": 1796331359.3693504,
+    "seen": 1796437640.3227684,
+    "ast_hash": "98ae42b6e8d76eff46b23d79a18bc8e2",
+    "semantic_hash": "98ae42b6e8d76eff46b23d79a18bc8e2"
+  },
+  "docs/disha/DISHA_TEST_REPORT.md": {
+    "mtime": 1796331359.37496,
+    "seen": 1796437640.3227684,
+    "ast_hash": "9801d3c2785a3099a6ed48dbb5663680",
+    "semantic_hash": "9801d3c2785a3099a6ed48dbb5663680"
+  },
+  "frontend/index.html": {
+    "mtime": 1796331359.37496,
+    "seen": 1796437640.3227684,
+    "ast_hash": "4d70e5167235cc1820b55da4cf60476f",
+    "semantic_hash": "4d70e5167235cc1820b55da4cf60476f"
+  }
+}

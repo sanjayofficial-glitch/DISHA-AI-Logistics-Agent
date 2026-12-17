@@ -26,7 +26,7 @@ from ._shared import (
 
 INTENT_PROMPT = """Extract a structured intent from the user's freight request.
 Return ONLY a JSON object with these fields:
-{"action": "find_truck"|"find_load"|"create_request"|"send_offer"|"accept_offer"|"confirm_request"|"remember"|"track"|"help"|"chat",
+{"action": "find_truck"|"find_load"|"create_request"|"create_trip"|"send_offer"|"accept_offer"|"confirm_request"|"remember"|"track"|"help"|"chat",
   "origin": str|null, "destination": str|null, "goods": str|null,
   "weight_tonnes": number|null, "vehicle_type": str|null,
   "pickup_date": "YYYY-MM-DD"|null, "budget_inr": number|null,
@@ -54,7 +54,7 @@ def _parse_intent(text: str) -> dict | None:
         return None
     if not isinstance(data, dict) or "action" not in data:
         return None
-    allowed = {"find_truck", "find_load", "create_request", "send_offer",
+    allowed = {"find_truck", "find_load", "create_request", "create_trip", "send_offer",
                "accept_offer", "confirm_request", "remember", "track",
                "help", "chat"}
     if data["action"] not in allowed:
@@ -277,6 +277,7 @@ def supervisor(state: DishaState) -> DishaState:
         find_cities_in_text(message)
         or _selection_index(message)
         or _money_in_message(message)
+        or len(message.split()) <= 6
     ):
         state["supervisor_route"] = "shipper_intake"
         return state
@@ -284,7 +285,7 @@ def supervisor(state: DishaState) -> DishaState:
     is_non_freight = any(k in lower for k in non_freight_keywords)
 
     freight_keywords = (
-        "truck", "load", "lorry", "goods", "tonne", "ton", "kg", "pickup",
+        "truck", "load", "lorry", "trip", "goods", "tonne", "ton", "kg", "pickup",
         "delivery", "origin", "destination", "from", "to", "book", "request",
         "offer", "confirm", "accept", "reject", "kal", "aaj", "parso", "se",
         "bhejna", "milega", "chahiye",
@@ -312,7 +313,7 @@ def coordinate(state: DishaState) -> DishaState:
         return state
 
     # Build the pending action (write) — never executed without approval.
-    if action in ("create_request", "send_offer", "accept_offer", "confirm_request"):
+    if action in ("create_request", "create_trip", "send_offer", "accept_offer", "confirm_request"):
         tool, payload = _action_payload(action, state["intent"])
         summary = _action_summary(action, payload)
         auto_note = " (using your saved profile)" if state.get("auto_filled") else ""
@@ -350,6 +351,18 @@ def _action_payload(action: str, intent: dict) -> tuple[str, dict]:
                 "budget_inr": intent.get("budget_inr"),
             },
         )
+    if action == "create_trip":
+        return (
+            "create_trip",
+            {
+                "origin": intent.get("origin") or "",
+                "destination": intent.get("destination") or "",
+                "vehicle_type": intent.get("vehicle_type") or intent.get("truck_type") or "",
+                "capacity_tonnes": intent.get("weight_tonnes") or intent.get("weight_tons") or intent.get("capacity_tonnes"),
+                "departure_date": intent.get("pickup_date") or intent.get("departure_date") or "",
+                "price_per_tonne": intent.get("budget_inr") or intent.get("price_per_tonne"),
+            },
+        )
     if action == "send_offer":
         return (
             "create_transporter_offer",
@@ -367,6 +380,9 @@ def _action_summary(action: str, payload: dict) -> str:
     if action == "create_request":
         return (f"create a PENDING shipment request {payload['origin']} → "
                 f"{payload['destination']} ({payload['weight_tonnes']}t)")
+    if action == "create_trip":
+        return (f"post your trip {payload.get('origin')} → "
+                f"{payload.get('destination')} ({payload.get('capacity_tonnes')}t)")
     if action == "send_offer":
         return f"send a PENDING offer on request {payload.get('request_id')}"
     if action == "accept_offer":
