@@ -47,35 +47,24 @@ class SupabaseStore(MarketplaceStore):
         resp.raise_for_status()
         return resp.json()[0]
 
-    def search_trips(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
+    def _search_optional(self, table: str, status: str, order: str, origin: str, destination: str, limit: int | None) -> list[dict]:
+        """Route search with OPTIONAL origin/destination (empty = any)."""
         limit = limit or settings.search_limit
-        return self._rest("trips", {
-            "status": "eq.active",
-            "origin_city": f"eq.{_norm_city(origin)}",
-            "destination_city": f"eq.{_norm_city(destination)}",
-            "order": "departure_date",
-            "limit": str(limit),
-        })
+        params: dict[str, str] = {"status": f"eq.{status}", "order": order, "limit": str(limit)}
+        if _norm_city(origin):
+            params["origin_city"] = f"eq.{_norm_city(origin)}"
+        if _norm_city(destination):
+            params["destination_city"] = f"eq.{_norm_city(destination)}"
+        return self._rest(table, params)
+
+    def search_trips(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
+        return self._search_optional("trips", "active", "departure_date", origin, destination, limit)
 
     def search_shipments(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
-        limit = limit or settings.search_limit
-        return self._rest("shipments", {
-            "status": "eq.pending",
-            "origin_city": f"eq.{_norm_city(origin)}",
-            "destination_city": f"eq.{_norm_city(destination)}",
-            "order": "pickup_date",
-            "limit": str(limit),
-        })
+        return self._search_optional("shipments", "pending", "pickup_date", origin, destination, limit)
 
     def search_pending_requests(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
-        limit = limit or settings.search_limit
-        return self._rest("requests", {
-            "status": "eq.pending",
-            "origin_city": f"eq.{_norm_city(origin)}",
-            "destination_city": f"eq.{_norm_city(destination)}",
-            "order": "created_at.desc",
-            "limit": str(limit),
-        })
+        return self._search_optional("requests", "pending", "created_at.desc", origin, destination, limit)
 
     def find_duplicate_request(
         self,

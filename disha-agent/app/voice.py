@@ -968,6 +968,17 @@ def normalize_freight_transcript(text: str) -> str:
                 t,
             )
 
+    # STT freight-word mishears: "find notes" is almost always "find loads"
+    # in this app (users ask DISHA for loads, not documents). Only correct
+    # when a freight intent verb is present, so genuine "notes" talk in
+    # other contexts is untouched.
+    _freight_verbs = (
+        "find", "show", "dikhao", "dhundh", "chahiye", "available", "batao", "bataiye",
+    )
+    if any(v in t for v in _freight_verbs):
+        t = re.sub(r"\bnotes\b", "loads", t)
+        t = re.sub(r"\bnote\b", "load", t)
+
     # Fuzzy pass for voice misspellings that are not in the alias table
     # (e.g. "raurkela", "ranachi"). Conservative cutoff so ordinary Hindi
     # words are not mangled into city names.

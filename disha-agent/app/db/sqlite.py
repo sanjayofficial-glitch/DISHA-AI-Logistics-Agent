@@ -149,35 +149,38 @@ class SQLiteStore(MarketplaceStore):
         self._conn.commit()
 
     # -- reads ------------------------------------------------------------
-    def search_trips(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
+    def _search_optional(self, table: str, status: str, order: str, origin: str, destination: str, limit: int | None) -> list[dict]:
+        """Route search with OPTIONAL origin/destination filters.
+
+        Truckers know only where their truck is (origin) and want every load
+        leaving there; a browse request may give neither city. Empty filter
+        means "any", so a missing destination no longer returns zero rows.
+        """
         o, d = _norm_city(origin), _norm_city(destination)
         limit = limit or settings.search_limit
+        clauses = ["status=?"]
+        params: list = [status]
+        if o:
+            clauses.append("origin_city=?")
+            params.append(o)
+        if d:
+            clauses.append("destination_city=?")
+            params.append(d)
+        params.append(limit)
         rows = self._q(
-            "SELECT * FROM trips WHERE status='active' AND origin_city=? AND destination_city=? "
-            "ORDER BY departure_date LIMIT ?",
-            (o, d, limit),
+            f"SELECT * FROM {table} WHERE {' AND '.join(clauses)} ORDER BY {order} LIMIT ?",
+            tuple(params),
         )
         return [dict(r) for r in rows]
+
+    def search_trips(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
+        return self._search_optional("trips", "active", "departure_date", origin, destination, limit)
 
     def search_shipments(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
-        o, d = _norm_city(origin), _norm_city(destination)
-        limit = limit or settings.search_limit
-        rows = self._q(
-            "SELECT * FROM shipments WHERE status='pending' AND origin_city=? AND destination_city=? "
-            "ORDER BY pickup_date LIMIT ?",
-            (o, d, limit),
-        )
-        return [dict(r) for r in rows]
+        return self._search_optional("shipments", "pending", "pickup_date", origin, destination, limit)
 
     def search_pending_requests(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
-        o, d = _norm_city(origin), _norm_city(destination)
-        limit = limit or settings.search_limit
-        rows = self._q(
-            "SELECT * FROM requests WHERE status='pending' AND origin_city=? AND destination_city=? "
-            "ORDER BY created_at DESC LIMIT ?",
-            (o, d, limit),
-        )
-        return [dict(r) for r in rows]
+        return self._search_optional("requests", "pending", "created_at DESC", origin, destination, limit)
 
     def find_duplicate_request(
         self,

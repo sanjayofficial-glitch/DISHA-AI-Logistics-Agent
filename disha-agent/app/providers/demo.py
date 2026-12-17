@@ -331,7 +331,15 @@ class DemoProvider(BaseProvider):
         is_transporter = any(k in text for k in (
             "load milega", "load chahiye", "find load", "return load",
             "empty truck", "meri gaadi", "load dhoondh", "load kahan",
-        ))
+            "meri truck", "truck kahan", "khali truck",
+        )) or (
+            # Generic load-seeking phrasing ("loads dhundho", "loads
+            # dikhao") that the fixed keyword list kept missing, which
+            # fell through to find_truck and looped on pickup questions.
+            ("load" in text or "loads" in text)
+            and not any(k in text for k in ("post load", "load post", "load bhejna", "request"))
+            and any(k in text for k in ("dhundh", "dhoondh", "dikhao", "chahiye", "find", "show", "available", "milega", "kahan"))
+        )
 
         action = "find_load" if is_transporter else "find_truck"
 

@@ -32,8 +32,10 @@ def clean_city(value: Any) -> str:
 # Read-only tools
 # ---------------------------------------------------------------------------
 class SearchTripsArgs(BaseModel):
-    origin: str = Field(min_length=1, max_length=100)
-    destination: str = Field(min_length=1, max_length=100)
+    # Empty means "any" (browse mode: trucker gives only truck location,
+    # or asks to see whatever is available right now).
+    origin: str = Field(default="", max_length=100)
+    destination: str = Field(default="", max_length=100)
 
 
 def _search_trips(store, args: dict) -> dict:
@@ -43,8 +45,9 @@ def _search_trips(store, args: dict) -> dict:
 
 
 class SearchShipmentsArgs(BaseModel):
-    origin: str = Field(min_length=1, max_length=100)
-    destination: str = Field(min_length=1, max_length=100)
+    # Empty means "any" (browse / origin-only trucker search).
+    origin: str = Field(default="", max_length=100)
+    destination: str = Field(default="", max_length=100)
 
 
 def _search_shipments(store, args: dict) -> dict:

@@ -31,8 +31,9 @@ class AgentService:
     def _config(self, thread_id: str) -> dict:
         return {"configurable": {"thread_id": thread_id}}
 
-    def chat(self, token: str, message: str, thread_id: str | None = None, lang: str | None = None) -> dict:
+    def chat(self, token: str, message: str, thread_id: str | None = None, lang: str | None = None, role_hint: str | None = None) -> dict:
         from .auth import verify_token
+        from .voice import normalize_freight_transcript
 
         claims = verify_token(token)
         user_id = claims.sub
@@ -41,15 +42,32 @@ class AgentService:
         # JWT is deliberately NOT placed in state (checkpoints persist it);
         # it lives only in request contextvars for this call.
         language = "hi" if str(lang or "").lower().startswith("hi") else "en"
+        # Voice-transcript normalization for the chat path too: browser STT
+        # output ("find notes", Devanagari cities, number words) reaches the
+        # same extraction the voice pipeline uses, instead of failing raw.
+        normalized_message = normalize_freight_transcript(message) or message
         set_request_context(user_id, token)
         try:
             graph = self._ensure_graph()
             profile = self._user_store.get_profile(user_id)
+            # Conversational role (shipper vs trucker) for flow routing.
+            # Server profile wins when present; the website's role hint is
+            # a UX signal only and never grants access: every write still
+            # requires this verified JWT plus explicit approval.
+            def _clean_role(value) -> str:
+                v = str(value or "").strip().lower()
+                if v == "transporter":
+                    v = "trucker"
+                return v if v in ("shipper", "trucker") else ""
+
+            role = _clean_role((profile or {}).get("role")) or _clean_role(role_hint)
             initial = {
                 "thread_id": tid,
                 "user_id": user_id,
                 "language": language,
-                "message": message,
+                "role": role,
+                "message": normalized_message,
+                "raw_message": message,
                 "user_profile": profile,
             }
             try:
@@ -206,7 +224,11 @@ class AgentService:
             "tts_provider": result.get("tts_provider") or "",
             "approval_required": bool(result.get("approval_required")),
             "pending_action": pending,
-            "candidates": result.get("candidates", [])[:5],
+            # Honor an explicit browse count ("5 loads dikhao") up to 20;
+            # default stays 5 like before.
+            "candidates": result.get("candidates", [])[
+                : max(5, min(int((result.get("intent") or {}).get("limit") or 5), 20))
+            ],
             "search_mode": result.get("search_mode"),
             "auto_filled": result.get("auto_filled") or None,
             "demo_mode": result.get("demo_mode", settings.demo_mode),

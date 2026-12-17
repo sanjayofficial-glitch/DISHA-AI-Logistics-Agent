@@ -68,7 +68,7 @@ def test_verify_valid_user_without_profile_has_null_role(client):
 def test_disha_chat_maps_trip_candidates_to_loads(client, monkeypatch):
     calls = {}
 
-    def fake_chat(token, message, thread_id=None, lang=None):
+    def fake_chat(token, message, thread_id=None, lang=None, role_hint=None):
         calls.update(token=token, message=message, thread_id=thread_id)
         return {
             "thread_id": "thr-42",
@@ -133,7 +133,7 @@ def test_disha_chat_maps_trip_candidates_to_loads(client, monkeypatch):
 
 
 def test_disha_chat_maps_shipment_candidates_to_shipments(client, monkeypatch):
-    def fake_chat(token, message, thread_id=None, lang=None):
+    def fake_chat(token, message, thread_id=None, lang=None, role_hint=None):
         return {
             "thread_id": "thr-43",
             "status": "ok",
@@ -185,7 +185,7 @@ def test_disha_chat_maps_pending_action_when_approval_required(client, monkeypat
         "budget_inr": 40000,
     }
 
-    def fake_chat(token, message, thread_id=None, lang=None):
+    def fake_chat(token, message, thread_id=None, lang=None, role_hint=None):
         return {
             "thread_id": "thr-44",
             "status": "approval_required",
@@ -216,7 +216,7 @@ def test_disha_chat_maps_pending_action_when_approval_required(client, monkeypat
 
 
 def test_disha_chat_maps_offer_pending_action_to_post_trip(client, monkeypatch):
-    def fake_chat(token, message, thread_id=None, lang=None):
+    def fake_chat(token, message, thread_id=None, lang=None, role_hint=None):
         return {
             "thread_id": "thr-45",
             "status": "approval_required",
@@ -248,7 +248,7 @@ def test_disha_chat_without_token_is_401(client):
 
 
 def test_disha_chat_service_failure_is_500_json_error(client, monkeypatch):
-    def boom(token, message, thread_id=None, lang=None):
+    def boom(token, message, thread_id=None, lang=None, role_hint=None):
         raise RuntimeError("boom-service")
 
     monkeypatch.setattr(main.service, "chat", boom)
@@ -265,7 +265,7 @@ def test_disha_chat_rate_limit_is_429(client, monkeypatch):
     monkeypatch.setattr(main.settings, "chat_rate_limit_per_min", 1)
     monkeypatch.setattr(
         main.service, "chat",
-        lambda token, message, thread_id=None, lang=None: {
+        lambda token, message, thread_id=None, lang=None, role_hint=None: {
             "thread_id": "thr-rl", "status": "ok", "reply": "ok",
             "approval_required": False, "pending_action": None, "candidates": [],
         },

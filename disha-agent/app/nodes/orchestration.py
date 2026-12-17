@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from ..geo import find_cities_in_text
 from ..providers import DemoProvider, complete_with_waterfall
+from .lifecycle import _money_in_message, _selection_index
 from ..state import DishaState
 from ._shared import (
     SYSTEM_PROMPT,
@@ -72,7 +73,7 @@ def discover(state: DishaState) -> DishaState:
 
     if action == "find_truck":
         result = _run_tool("search_trips", store, {
-            "origin": intent.get("origin", ""), "destination": intent.get("destination", "")})
+            "origin": intent.get("origin") or "", "destination": intent.get("destination") or ""})
         state["raw_rows"] = result.data.get("rows", []) if result.ok else []
         state["search_mode"] = "find_truck"
         state["tool_error"] = result.error if not result.ok else None
@@ -80,7 +81,7 @@ def discover(state: DishaState) -> DishaState:
               f"search_trips -> {len(state['raw_rows'])} rows")
     elif action == "find_load":
         result = _run_tool("search_shipments", store, {
-            "origin": intent.get("origin", ""), "destination": intent.get("destination", "")})
+            "origin": intent.get("origin") or "", "destination": intent.get("destination") or ""})
         state["raw_rows"] = result.data.get("rows", []) if result.ok else []
         state["search_mode"] = "find_load"
         state["tool_error"] = result.error if not result.ok else None
@@ -267,7 +268,16 @@ def supervisor(state: DishaState) -> DishaState:
     # and kept re-asking the same pickup question).
     previous_intent = state.get("intent") if isinstance(state.get("intent"), dict) else {}
     prev_missing = previous_intent.get("missing_fields") or []
-    if prev_missing and find_cities_in_text(message):
+    # Picking from the last list ("dusra wala", "2") or answering with a
+    # price ("50000") are also intake continuations, not general chat.
+    if state.get("candidates") and _selection_index(message):
+        state["supervisor_route"] = "shipper_intake"
+        return state
+    if prev_missing and (
+        find_cities_in_text(message)
+        or _selection_index(message)
+        or _money_in_message(message)
+    ):
         state["supervisor_route"] = "shipper_intake"
         return state
 

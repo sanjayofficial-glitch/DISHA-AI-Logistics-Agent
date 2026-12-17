@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from ..providers import DemoProvider, complete_structured_with_waterfall, complete_with_waterfall
 from ..providers.distance import get_distance_provider
@@ -112,8 +113,54 @@ _FREIGHT_ACTIONS = {
     "send_offer", "accept_offer", "confirm_request",
 }
 
+_ORDINAL_WORDS = {
+    "pehla": 1, "pahla": 1, "first": 1,
+    "dusra": 2, "doosra": 2, "second": 2,
+    "tisra": 3, "third": 3,
+    "chautha": 4, "fourth": 4,
+    "paanchva": 5, "fifth": 5,
+}
 
-def _merge_previous_intent(intent: dict, previous: dict | None, message: str, state: DishaState, previous_status: str | None = None) -> dict:
+
+def _selection_index(message: str) -> int | None:
+    """Parse '2', 'load 2', 'dusra wala' style candidate selections."""
+    low = message.lower().strip()
+    for word, idx in _ORDINAL_WORDS.items():
+        if re.search(rf"\b{word}\b", low):
+            return idx
+    m = re.search(r"\b(?:load|truck|number|option|choice)\s*[-#]?(\d{1,2})\b", low)
+    if m:
+        return int(m.group(1))
+    if re.fullmatch(r"\d{1,2}", low):
+        return int(low)
+    # Short message that is just a number plus filler ("2 wala").
+    if len(low.split()) <= 3:
+        m = re.search(r"\b(\d{1,2})\b", low)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _requested_count(message: str) -> int | None:
+    """Parse '5 loads dikhao' style counts (digits already normalized)."""
+    low = message.lower()
+    m = re.search(r"(\d{1,2})\s*(?:loads|load|trucks|truck)\b", low)
+    if m:
+        return max(1, min(int(m.group(1)), 10))
+    tokens = [w.strip(".,!?;:") for w in low.split()]
+    for i, tok in enumerate(tokens[:-1]):
+        if tok in _ORDINAL_WORDS and tokens[i + 1] in ("loads", "load", "trucks", "truck"):
+            return max(1, min(_ORDINAL_WORDS[tok], 10))
+    return None
+
+
+def _money_in_message(message: str) -> int | None:
+    nums = [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", message)]
+    big = [n for n in nums if n >= 100]
+    return max(big) if big else None
+
+
+def _merge_previous_intent(intent: dict, previous: dict | None, message: str, state: DishaState, previous_status: str | None = None, previous_candidates: list | None = None) -> dict:
     """Multi-turn slot filling.
 
     Extraction runs per-message, so a short voice answer like "Rourkela"
@@ -150,6 +197,88 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                 intent["origin"] = None
             elif has_orig and not has_dest:
                 intent["destination"] = None
+        # Trucker stating truck location ("truck Rourkela me hai"): the one
+        # city is the ORIGIN, destination is anywhere. Without this the
+        # demo artifact origin==destination=city searched a self-route.
+        _role_now = str(state.get("role") or "").lower()
+        if _role_now == "transporter":
+            _role_now = "trucker"
+        if (
+            _role_now == "trucker"
+            and intent.get("action") in ("find_load", "find_truck")
+            and intent.get("origin") == city
+            and intent.get("destination") == city
+            and ("load" in low or "truck" in low)
+        ):
+            intent["destination"] = None
+            intent["browse"] = True
+
+    # --- Role, browse count, anywhere -------------------------------------
+    role = str(state.get("role") or "").lower()
+    if role == "transporter":
+        role = "trucker"
+    if role not in ("shipper", "trucker"):
+        role = ""
+    low_msg = message.lower()
+    anywhere = any(p in low_msg for p in (
+        "kahin se bhi", "kahi se bhi", "anywhere", "koi bhi", "sab dikhao",
+        "available dikhao", "kahin bhi", "any load", "any truck",
+    ))
+    if anywhere:
+        intent["browse"] = True
+    _count = _requested_count(message)
+    if _count:
+        intent["limit"] = _count
+        if _count >= 2:
+            intent["browse"] = True
+    # Current command wins over a stale role hint/profile for THIS thread.
+    if role == "shipper" and intent.get("action") == "find_load":
+        state["role"] = "trucker"
+        role = "trucker"
+    elif role == "trucker" and intent.get("action") == "find_truck":
+        if "load" in low_msg:
+            # Demo/weak-LLM defaulted to find_truck for "loads dhundho";
+            # the role context says this is a trucker load search.
+            intent["action"] = "find_load"
+        elif len(detected) >= 2:
+            state["role"] = "shipper"
+            role = "shipper"
+
+    # --- Picking from the previous list ("dusra wala", "load 2") ----------
+    _sel = _selection_index(message)
+    _prev_candidates = previous_candidates or []
+    if _sel and _prev_candidates and 1 <= _sel <= len(_prev_candidates):
+        _prev_mode = state.get("search_mode") or (previous or {}).get("action")
+        _chosen = _prev_candidates[_sel - 1]
+        _extra = _chosen.get("extra") if isinstance(_chosen.get("extra"), dict) else {}
+        _cid = _chosen.get("id") or _extra.get("id")
+        if _cid and (_prev_mode == "find_load" or (previous or {}).get("action") == "find_load" or role == "trucker"):
+            intent["action"] = "send_offer"
+            intent["request_id"] = _cid
+            intent["origin"] = _extra.get("origin_city") or _chosen.get("origin_city") or (previous or {}).get("origin")
+            intent["destination"] = _extra.get("destination_city") or _chosen.get("destination_city") or (previous or {}).get("destination")
+            _price = _money_in_message(message)
+            if _price and not intent.get("budget_inr"):
+                intent["budget_inr"] = _price
+            if intent.get("budget_inr"):
+                intent["clarification"] = None
+                intent["missing_fields"] = []
+            else:
+                intent["clarification"] = bi(
+                    state,
+                    "Got it. What price would you like to offer for this load, in rupees?",
+                    "Ho gaya, ye wala load chun liya. Is par kitna bhada offer karna hai, rupaye me batayein?")
+                intent["missing_fields"] = ["budget_inr"]
+            return intent
+        if _cid and (_prev_mode == "find_truck" or (previous or {}).get("action") == "find_truck"):
+            intent["action"] = "create_request"
+            intent["trip_id"] = _cid
+            for _f in ("origin", "destination", "goods", "weight_tonnes", "pickup_date", "budget_inr"):
+                if not intent.get(_f) and (previous or {}).get(_f):
+                    intent[_f] = previous.get(_f)
+            intent["clarification"] = None
+            intent["missing_fields"] = []
+            return intent
 
     # Only inherit the previous turn while DISHA is actually waiting for an
     # answer (status needs_input or route fields still missing). Sticky
@@ -161,6 +290,15 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
     if _awaiting and isinstance(previous, dict) and previous.get("action") in _FREIGHT_ACTIONS:
         if intent.get("action") in ("chat", None):
             intent["action"] = previous.get("action")
+        # Price answer after a load selection ("50000", "pachaas hazaar"):
+        # extraction alone reads it as a fresh find_truck, but in context
+        # it is the offer price for the previously selected load.
+        if previous.get("action") == "send_offer" and intent.get("action") in ("find_truck", "find_load", "chat") and not detected:
+            intent["action"] = "send_offer"
+            _price = _money_in_message(message) or intent.get("budget_inr")
+            if _price:
+                intent["budget_inr"] = _price
+                intent["clarification"] = None
         if intent.get("action") in _FREIGHT_ACTIONS:
             prev_missing = previous.get("missing_fields") or []
             if len(detected) == 1:
@@ -179,16 +317,35 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                 if not intent.get(field) and previous.get(field):
                     intent[field] = previous.get(field)
 
-    # Recompute route completeness for search actions.
+    # Recompute route completeness for search actions, role-aware:
+    # - trucker + find_load: only the truck's current city is required;
+    #   destination is "anywhere" (loads leaving that city).
+    # - browse/anywhere requests: nothing is required, list first.
+    # - shipper + find_truck: both route ends required.
     if intent.get("action") in ("find_truck", "find_load"):
+        browse = bool(intent.get("browse"))
         missing = []
-        if not intent.get("origin"):
-            missing.append("origin")
-        if not intent.get("destination"):
-            missing.append("destination")
+        if browse:
+            pass
+        elif role == "trucker" and intent.get("action") == "find_load":
+            if not intent.get("origin"):
+                missing.append("origin")
+            elif not intent.get("destination"):
+                # Origin-only trucker search is a browse by destination.
+                intent["browse"] = True
+        else:
+            if not intent.get("origin"):
+                missing.append("origin")
+            if not intent.get("destination"):
+                missing.append("destination")
         intent["missing_fields"] = missing
         if not missing:
             intent["clarification"] = None
+        elif role == "trucker" and intent.get("action") == "find_load" and "origin" in missing:
+            intent["clarification"] = bi(
+                state,
+                "Where is your truck right now? Tell me the city name.",
+                "Aapki truck abhi kahan hai? Sheher ka naam batayein.")
         elif reply_lang(state) == "hi" or not intent.get("clarification"):
             # Hindi users get the Hindi question even when a free LLM
             # returned an English clarification for the same missing field.
@@ -215,6 +372,7 @@ def ls01_shipper_intake(state: DishaState) -> DishaState:
     # extraction overwrites state["intent"] so slot filling can merge.
     previous_intent = state.get("intent") if isinstance(state.get("intent"), dict) else None
     previous_status = state.get("status")
+    previous_candidates = state.get("candidates") if isinstance(state.get("candidates"), list) else []
 
     state.setdefault("agent_chain", []).append("ls01_shipper_intake")
     state.setdefault("pending_action", None)
@@ -272,7 +430,7 @@ def ls01_shipper_intake(state: DishaState) -> DishaState:
               llm_provider=llm_provider, demo_mode=demo_mode)
         return state
 
-    intent = _merge_previous_intent(intent, previous_intent, message, state, previous_status)
+    intent = _merge_previous_intent(intent, previous_intent, message, state, previous_status, previous_candidates)
 
     state["intent"] = intent
     state["provider"] = provider_name
@@ -363,8 +521,8 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
         _emit(thread_id, user_id, "ls05_matchmaker", "skipped", "not a search action")
         return state
 
-    origin = state.get("normalized_origin") or intent.get("origin", "")
-    destination = state.get("normalized_destination") or intent.get("destination", "")
+    origin = state.get("normalized_origin") or intent.get("origin") or ""
+    destination = state.get("normalized_destination") or intent.get("destination") or ""
 
     from ..database import get_store
 
@@ -410,7 +568,11 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
     state["candidates"] = candidates
 
     provider = current_provider()
-    top = candidates[:3]
+    try:
+        _limit = int(intent.get("limit") or (5 if intent.get("browse") else 3))
+    except (TypeError, ValueError):
+        _limit = 3
+    top = candidates[: max(1, min(_limit, 10))]
     lines = []
     _weight = intent.get("weight_tonnes") or intent.get("weight_tons")
     _wbit = f"{float(_weight):g} tonne " if _weight else ""
@@ -421,26 +583,53 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
                 f"Got it! Finding a truck from {origin} to {destination} ({_wbit}{_gbit}".rstrip() + "). Here are the best matches:",
                 f"Samajh gayi! {origin} se {destination} ke liye {_wbit}{_gbit}truck dhundh rahi hu. Ye rahe sabse achhe match:"))
         else:
-            lines.append(bi(state, "Here are the best matching trucks:",
-                            "Ye rahe aapke route se sabse achhe match wale truck:"))
+            lines.append(bi(state,
+                "Here are the trucks currently available. Say a number to pick one, or tell me your route:",
+                "Filhaal available trucks ye rahe. Number bolkar chun sakte hain, ya apna route batao:"))
     else:
         if origin and destination:
             lines.append(bi(state,
                 f"Got it! Finding loads from {origin} to {destination}. Here are the best matches:",
                 f"Samajh gayi! {origin} se {destination} jaane wale load dhundh rahi hu. Ye rahe sabse achhe match:"))
+        elif origin:
+            lines.append(bi(state,
+                f"Got it! Loads leaving {origin} (any destination). Say a number to pick one:",
+                f"Samajh gayi! {origin} se jaane wale loads hain, destination kahin bhi. Number bolkar chun sakte hain:"))
         else:
-            lines.append(bi(state, "Here are the best matching loads:",
-                            "Ye rahe aapke liye sabse achhe match wale load:"))
+            lines.append(bi(state,
+                "Here are the loads currently available. Say a number to pick one, or tell me your truck location:",
+                "Filhaal available loads ye rahe. Number bolkar chun sakte hain, ya apni truck ki location batao:"))
     for i, c in enumerate(top, 1):
         extra = c.get("extra", {})
         price = extra.get("price_per_tonne")
         cap = extra.get("capacity_tonnes")
+        detail_bits = []
+        _goods = extra.get("goods_description") or extra.get("goods")
+        if _goods:
+            detail_bits.append(str(_goods))
+        _wt = extra.get("weight_tonnes") or extra.get("weight")
+        if _wt:
+            try:
+                detail_bits.append(f"{float(_wt):g}t")
+            except (TypeError, ValueError):
+                pass
+        _budget = extra.get("budget_inr") or extra.get("price_inr")
+        if _budget:
+            try:
+                detail_bits.append(f"₹{float(_budget):,.0f}")
+            except (TypeError, ValueError):
+                pass
         lines.append(
             f"{i}. {c['id']} — {c['origin_city']} → {c['destination_city']} "
             f"(score {c['total_score']:.2f})"
             + (f", ₹{float(price):,.0f}/tonne" if price is not None else "")
             + (f", {cap:g}t" if cap is not None else "")
+            + (f", {', '.join(detail_bits)}" if detail_bits else "")
         )
+    if intent.get("browse"):
+        lines.append(bi(state,
+            "Say the number to pick one, or tell me your city to filter.",
+            "Number bolkar chun sakte hain, ya sheher batao filter karne ke liye."))
     lines.append("")
     lines.append(bi(state,
         "Scores: route 35% · capacity 25% · price 20% · date 10% · reliability 10%.",

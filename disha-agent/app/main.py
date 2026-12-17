@@ -95,6 +95,9 @@ class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     thread_id: Optional[str] = Field(default=None, max_length=64)
     lang: Optional[str] = Field(default=None, max_length=8)
+    # UX role hint from the hosting website (shipper/trucker). Conversation
+    # routing only; never trusted for authorization (see service.chat).
+    role: Optional[str] = Field(default=None, max_length=16)
 
 
 class ApproveBody(BaseModel):
@@ -268,7 +271,7 @@ async def chat(req: Request, body: ChatBody):
     token = auth[1]
 
     async def gen():
-        result = await asyncio.to_thread(service.chat, token, body.message, body.thread_id, body.lang)
+        result = await asyncio.to_thread(service.chat, token, body.message, body.thread_id, body.lang, body.role)
         reply = result.get("reply") or ""
         # stream the completed reply in plain-text chunks (honest: no fake
         # token generation; the chunking is transport only)
@@ -510,9 +513,11 @@ class DishaChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     sessionId: Optional[str] = Field(default=None, max_length=256)
     thread_id: Optional[str] = Field(default=None, max_length=256)
-    # lang selects the reply language (hi Hinglish / en). history and
-    # pathname are accepted for compatibility and ignored.
+    # lang selects the reply language (hi Hinglish / en). role is the
+    # website's shipper/trucker UX hint for conversation routing only.
+    # history and pathname are accepted for compatibility and ignored.
     lang: Optional[str] = Field(default=None, max_length=8)
+    role: Optional[str] = Field(default=None, max_length=16)
 
 
 class DishaApproveBody(BaseModel):
@@ -731,8 +736,11 @@ async def disha_chat(body: DishaChatBody, user_id: str = Depends(require_user),
     _check_rate_limit(user_id, "chat", settings.chat_rate_limit_per_min)
     token = auth[1]
     thread_id = body.sessionId or body.thread_id
+    # Server-resolved role wins; the website hint is the fallback for
+    # conversation routing only (never authorization).
+    role_hint = _lookup_disha_role(user_id, token) or body.role
     try:
-        result = await asyncio.to_thread(service.chat, token, body.message, thread_id, body.lang)
+        result = await asyncio.to_thread(service.chat, token, body.message, thread_id, body.lang, role_hint)
     except HTTPException as exc:
         return _disha_error_response(exc.status_code, str(exc.detail))
     except Exception as exc:
