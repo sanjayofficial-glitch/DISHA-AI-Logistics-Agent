@@ -23,6 +23,52 @@ from .base import BaseProvider, ProviderError
 # Languages Sarvam TTS (Bulbul) accepts, as xx-IN codes.
 _SARVAM_TTS_LANGUAGES = {"hi", "en", "bn", "gu", "kn", "ml", "mr", "od", "pa", "ta", "te"}
 
+# Human-sounding speakers per language. Shivani is a natural Hindi female voice.
+_SARVAM_TTS_SPEAKERS = {
+    "en": "Alisha",
+    "hi": "Shivani",
+    "bn": "Shivani",
+    "gu": "Shivani",
+    "kn": "Shivani",
+    "ml": "Shivani",
+    "mr": "Shivani",
+    "od": "Shivani",
+    "pa": "Shivani",
+    "ta": "Shivani",
+    "te": "Shivani",
+}
+
+
+def sarvam_speaker_for_language(language: str | None) -> str | None:
+    """Return a human-sounding speaker for the given language."""
+    if not language:
+        return None
+    base = language.strip().lower().split("-")[0].split("_")[0]
+    return _SARVAM_TTS_SPEAKERS.get(base, "Shivani")
+
+
+def _ssml_for_hindi(text: str) -> str:
+    """Wrap Hindi text in SSML with natural pauses for better pronunciation.
+    Adds breaks after sentence endings and commas for more natural flow."""
+    if not text:
+        return text
+    # Wrap in speak tag
+    result = f"<speak>{text}</speak>"
+    # Add pauses after sentence endings (। is Hindi full stop, . is English period)
+    result = result.replace("। ", "।<break time='0.8s'/> ")
+    result = result.replace("।", "।<break time='0.8s'/>")
+    result = result.replace(". ", ".<break time='0.6s'/> ")
+    result = result.replace(".", ".<break time='0.6s'/>")
+    # Add pauses after commas
+    result = result.replace(", ", ",<break time='0.3s'/> ")
+    result = result.replace(",", ",<break time='0.3s'/>")
+    # Add pauses after question marks and exclamation marks
+    result = result.replace("? ", "?<break time='0.6s'/> ")
+    result = result.replace("?", "?<break time='0.6s'/>")
+    result = result.replace("! ", "!<break time='0.6s'/> ")
+    result = result.replace("!", "!<break time='0.6s'/>")
+    return result
+
 _AUDIO_MIME_TYPES = {
     ".wav": "audio/wav",
     ".mp3": "audio/mpeg",
@@ -128,11 +174,20 @@ class SarvamTTSProvider(BaseProvider):
             "api-subscription-key": self._key,
             "Content-Type": "application/json",
         }
+        # Apply SSML markup for Hindi text to add natural pauses
+        # and make speech sound more human-like.
+        speak_text = text
+        if language and language.strip().lower().split("-")[0] == "hi":
+            speak_text = _ssml_for_hindi(text)
         payload: dict = {
             # REST endpoint accepts at most 2,500 characters.
-            "text": text[:2500],
+            "text": speak_text[:2500],
             "language_code": language_code,
         }
+        # Use a human-sounding speaker by default for Hindi (Shivani)
+        # so the voice sounds natural instead of robotic.
+        if not speaker:
+            speaker = sarvam_speaker_for_language(language)
         if speaker:
             payload["speaker"] = speaker
         try:
