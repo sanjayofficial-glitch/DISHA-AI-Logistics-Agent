@@ -101,7 +101,7 @@ def test_hindi_chat_reply_is_hinglish(client):
         lang="hi",
     )
     assert done["status"] == "ok"
-    assert "sabse achhe match wale truck" in reply_text
+    assert "Samajh gayi" in reply_text or "sabse achhe match" in reply_text
 
 
 def test_english_chat_reply_stays_english(client):
@@ -112,7 +112,7 @@ def test_english_chat_reply_stays_english(client):
         lang="en",
     )
     assert done["status"] == "ok"
-    assert "best matching trucks" in reply_text
+    assert "best matches" in reply_text
 
 
 def test_demo_provider_hindi_help_reply():

@@ -21,6 +21,7 @@ from ._shared import (
     SYSTEM_PROMPT,
     _emit,
     bi,
+    reply_lang,
     _normalize_city_name,
     _run_tool,
     apply_profile_defaults,
@@ -112,7 +113,7 @@ _FREIGHT_ACTIONS = {
 }
 
 
-def _merge_previous_intent(intent: dict, previous: dict | None, message: str, state: DishaState) -> dict:
+def _merge_previous_intent(intent: dict, previous: dict | None, message: str, state: DishaState, previous_status: str | None = None) -> dict:
     """Multi-turn slot filling.
 
     Extraction runs per-message, so a short voice answer like "Rourkela"
@@ -150,7 +151,14 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
             elif has_orig and not has_dest:
                 intent["destination"] = None
 
-    if isinstance(previous, dict) and previous.get("action") in _FREIGHT_ACTIONS:
+    # Only inherit the previous turn while DISHA is actually waiting for an
+    # answer (status needs_input or route fields still missing). Sticky
+    # merging after a completed search made every new command repeat the
+    # old route/results, which feels like a looping bot.
+    _awaiting = previous_status == "needs_input" or bool(
+        isinstance(previous, dict) and (previous.get("missing_fields") or [])
+    )
+    if _awaiting and isinstance(previous, dict) and previous.get("action") in _FREIGHT_ACTIONS:
         if intent.get("action") in ("chat", None):
             intent["action"] = previous.get("action")
         if intent.get("action") in _FREIGHT_ACTIONS:
@@ -181,16 +189,16 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
         intent["missing_fields"] = missing
         if not missing:
             intent["clarification"] = None
-        elif not intent.get("clarification"):
-            from ._shared import bi as _bi
-
+        elif reply_lang(state) == "hi" or not intent.get("clarification"):
+            # Hindi users get the Hindi question even when a free LLM
+            # returned an English clarification for the same missing field.
             if "origin" in missing:
-                intent["clarification"] = _bi(
+                intent["clarification"] = bi(
                     state,
                     "Where is pickup (loading city)?",
                     "Loading kahan se hai? Sheher ka naam batayein.")
             else:
-                intent["clarification"] = _bi(
+                intent["clarification"] = bi(
                     state,
                     "Where is delivery (destination city)?",
                     "Delivery kahan tak hai? Sheher ka naam batayein.")
@@ -206,6 +214,7 @@ def ls01_shipper_intake(state: DishaState) -> DishaState:
     # Previous turn's intent survives in the checkpoint; capture it before
     # extraction overwrites state["intent"] so slot filling can merge.
     previous_intent = state.get("intent") if isinstance(state.get("intent"), dict) else None
+    previous_status = state.get("status")
 
     state.setdefault("agent_chain", []).append("ls01_shipper_intake")
     state.setdefault("pending_action", None)
@@ -263,7 +272,7 @@ def ls01_shipper_intake(state: DishaState) -> DishaState:
               llm_provider=llm_provider, demo_mode=demo_mode)
         return state
 
-    intent = _merge_previous_intent(intent, previous_intent, message, state)
+    intent = _merge_previous_intent(intent, previous_intent, message, state, previous_status)
 
     state["intent"] = intent
     state["provider"] = provider_name
@@ -403,12 +412,25 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
     provider = current_provider()
     top = candidates[:3]
     lines = []
+    _weight = intent.get("weight_tonnes") or intent.get("weight_tons")
+    _wbit = f"{float(_weight):g} tonne " if _weight else ""
+    _gbit = f"{intent.get('goods')} " if intent.get("goods") else ""
     if mode == "find_truck":
-        lines.append(bi(state, "Here are the best matching trucks:",
-                        "Ye rahe aapke route se sabse achhe match wale truck:"))
+        if origin and destination:
+            lines.append(bi(state,
+                f"Got it! Finding a truck from {origin} to {destination} ({_wbit}{_gbit}".rstrip() + "). Here are the best matches:",
+                f"Samajh gayi! {origin} se {destination} ke liye {_wbit}{_gbit}truck dhundh rahi hu. Ye rahe sabse achhe match:"))
+        else:
+            lines.append(bi(state, "Here are the best matching trucks:",
+                            "Ye rahe aapke route se sabse achhe match wale truck:"))
     else:
-        lines.append(bi(state, "Here are the best matching loads:",
-                        "Ye rahe aapke liye sabse achhe match wale load:"))
+        if origin and destination:
+            lines.append(bi(state,
+                f"Got it! Finding loads from {origin} to {destination}. Here are the best matches:",
+                f"Samajh gayi! {origin} se {destination} jaane wale load dhundh rahi hu. Ye rahe sabse achhe match:"))
+        else:
+            lines.append(bi(state, "Here are the best matching loads:",
+                            "Ye rahe aapke liye sabse achhe match wale load:"))
     for i, c in enumerate(top, 1):
         extra = c.get("extra", {})
         price = extra.get("price_per_tonne")

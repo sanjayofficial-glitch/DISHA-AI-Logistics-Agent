@@ -139,7 +139,8 @@ def test_ls01_intake_missing_fields_asks_clarification():
         state = _make_state("Mujhe Ranchi ke liye truck chahiye")
         result = ls01_shipper_intake(state)
     assert result["status"] == "needs_input"
-    assert "Where is pickup?" in result["reply"]
+    # Hindi message -> Hindi clarification (LLM English question replaced).
+    assert "Loading kahan se hai" in result["reply"]
     assert result["pending_action"] is None
 
 

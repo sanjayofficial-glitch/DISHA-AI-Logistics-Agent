@@ -76,6 +76,21 @@ def test_multiturn_destination_first_then_origin_completes_route(client):
     assert done2.get("status") in ("ok", "approval_required", "done")
 
 
+def test_completed_route_not_reused_for_new_request(client):
+    tid = "thr-multiturn-3"
+    reply1, done1 = _chat(
+        client,
+        "Mujhe Rourkela se Ranchi truck chahiye, 8 tonne",
+        tid,
+        "demo-shipper-mt3",
+    )
+    assert done1.get("status") == "ok"
+    # A fresh command with no cities must ask again, not replay the old
+    # route/results (sticky-merge bug made DISHA repeat itself).
+    reply2, done2 = _chat(client, "Mujhe ek truck chahiye", tid, "demo-shipper-mt3")
+    assert "Loading kahan se hai" in reply2
+
+
 def test_multiturn_full_hindi_sentence_first_turn(client):
     reply, done = _chat(
         client,

@@ -123,12 +123,25 @@ def rank(state: DishaState) -> DishaState:
 
     top = candidates[:3]
     lines = []
+    _intent = state.get("intent") or {}
+    _org = _intent.get("origin") or ""
+    _dst = _intent.get("destination") or ""
     if mode == "find_truck":
-        lines.append(bi(state, "Here are the best matching trucks:",
-                        "Ye rahe aapke route se sabse achhe match wale truck:"))
+        if _org and _dst:
+            lines.append(bi(state,
+                f"Got it! Finding a truck from {_org} to {_dst}. Here are the best matches:",
+                f"Samajh gayi! {_org} se {_dst} ke liye truck dhundh rahi hu. Ye rahe sabse achhe match:"))
+        else:
+            lines.append(bi(state, "Here are the best matching trucks:",
+                            "Ye rahe aapke route se sabse achhe match wale truck:"))
     else:
-        lines.append(bi(state, "Here are the best matching loads:",
-                        "Ye rahe aapke liye sabse achhe match wale load:"))
+        if _org and _dst:
+            lines.append(bi(state,
+                f"Got it! Finding loads from {_org} to {_dst}. Here are the best matches:",
+                f"Samajh gayi! {_org} se {_dst} jaane wale load dhundh rahi hu. Ye rahe sabse achhe match:"))
+        else:
+            lines.append(bi(state, "Here are the best matching loads:",
+                            "Ye rahe aapke liye sabse achhe match wale load:"))
     for i, c in enumerate(top, 1):
         extra = c["extra"]
         price = extra.get("price_per_tonne")
