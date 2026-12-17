@@ -328,7 +328,9 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                 if _words:
                     _candidate = " ".join(_words)
                     _titled = _candidate if any("\u0900" <= ch <= "\u097f" for ch in _candidate) else _candidate.title()
-                    if "origin" in prev_missing:
+                    if (intent.get("origin") or previous.get("origin")) and not intent.get("destination"):
+                        intent["destination"] = _titled
+                    elif "origin" in prev_missing:
                         intent["origin"] = _titled
                     elif "destination" in prev_missing:
                         intent["destination"] = _titled
