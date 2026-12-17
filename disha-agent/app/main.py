@@ -26,7 +26,7 @@ from .database import get_store
 from .db.user_store import DishaUserStore
 from .logging_config import configure_logging, get_logger
 from .memory.store import MemoryStore
-from .providers import get_provider
+from .providers import get_provider, synthesize_with_waterfall
 from .service import service
 from .voice import SttUnavailable, VoiceCommandError, process_voice_command, sessions as voice_sessions
 
@@ -392,6 +392,51 @@ async def voice_command(request: Request, user_id: str = Depends(require_user),
     except (SttUnavailable, VoiceCommandError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return result
+
+
+# ---------------------------------------------------------------------------
+# Human-voice TTS for the website widget
+# ---------------------------------------------------------------------------
+class DishaTtsBody(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    lang: Literal["en", "hi", "od"] = "hi"
+
+
+@app.post("/api/disha/tts")
+async def disha_tts(req: Request, body: DishaTtsBody):
+    """Speak widget text with a human Indian voice (Sarvam/Gnani waterfall).
+
+    The website widget's browser speechSynthesis sounds robotic on Hindi
+    and is the fallback of last resort. This endpoint lets the widget use
+    the configured human TTS providers instead. Auth is optional: speech
+    carries no private data, so signed-out visitors get the greeting voice
+    too. Abuse is bounded by a strict per-caller rate limit (20/min) and a
+    600-char text cap. A token that this backend cannot verify (e.g. a
+    Clerk token signed for Supabase) is treated as anonymous, never as an
+    error, so voice quality does not depend on the JWT contract.
+    """
+    user_key = f"anonymous:{req.client.host if req.client else 'unknown'}"
+    authorization = req.headers.get("authorization") or ""
+    if authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        if token and token.lower() not in _ANONYMOUS_TOKEN_SENTINELS:
+            try:
+                user_key = verify_token(token).sub
+            except Exception:
+                pass
+    _check_rate_limit(user_key, "tts", 20)
+    text = " ".join(body.text.split()).strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="text is empty")
+    result = await asyncio.to_thread(synthesize_with_waterfall, text, body.lang)
+    if not isinstance(result, dict):
+        result = {"tts_provider": "browser_speech", "text": text}
+    return {
+        "tts_provider": result.get("tts_provider", "browser_speech"),
+        "audio_b64": result.get("audio_b64"),
+        "audio_format": result.get("audio_format"),
+        "lang": body.lang,
+    }
 
 
 # ---------------------------------------------------------------------------

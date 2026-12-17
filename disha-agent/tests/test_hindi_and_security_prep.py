@@ -12,6 +12,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
+import app.main as main
 from app.config import Settings
 from app.providers.demo import DemoProvider
 from .conftest import auth_headers, demo_token
@@ -118,6 +119,41 @@ def test_demo_provider_hindi_help_reply():
     text = DemoProvider().complete("system", "kya kar sakte ho, batao")
     assert "Namaste" in text
     assert "DISHA" in text
+
+
+def test_tts_endpoint_returns_human_voice_audio(client, monkeypatch):
+    def fake_synthesize(text, language="hi", speaker=None):
+        return {
+            "tts_provider": "sarvam_tts",
+            "text": text,
+            "audio_b64": "UklGRg==",
+            "audio_format": "wav",
+        }
+
+    monkeypatch.setattr(main, "synthesize_with_waterfall", fake_synthesize)
+    # No auth header at all: signed-out visitors must get the human voice.
+    r = client.post("/api/disha/tts", json={"text": "Namaste, shubh sandhya!", "lang": "hi"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["tts_provider"] == "sarvam_tts"
+    assert body["audio_b64"] == "UklGRg=="
+    assert body["audio_format"] == "wav"
+
+
+def test_tts_endpoint_browser_fallback_marker(client, monkeypatch):
+    monkeypatch.setattr(
+        main, "synthesize_with_waterfall",
+        lambda text, language="hi", speaker=None: {"tts_provider": "browser_speech", "text": text},
+    )
+    r = client.post("/api/disha/tts", json={"text": "Namaste", "lang": "hi"})
+    assert r.status_code == 200
+    assert r.json()["tts_provider"] == "browser_speech"
+    assert r.json()["audio_b64"] is None
+
+
+def test_tts_endpoint_rejects_overlong_text(client):
+    r = client.post("/api/disha/tts", json={"text": "x" * 601, "lang": "hi"})
+    assert r.status_code == 422
 
 
 def test_anonymous_chat_hindi_public_reply(client):
