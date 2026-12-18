@@ -57,8 +57,12 @@ def seed(store: SQLiteStore, reset: bool = False) -> dict:
     count = store._q1("SELECT COUNT(*) c FROM requests")["c"]
     if count == 0:
         for r in REQUESTS:
-            created = utcnow()
-            confirmed = r[10] if r[10] else None
+            # r[10]/r[11] are day offsets (negative = days ago), not timestamps.
+            import datetime as _dt
+
+            _now = _dt.datetime.now(_dt.timezone.utc)
+            created = (_now + _dt.timedelta(days=r[10])).isoformat(timespec="seconds")
+            confirmed = (_now + _dt.timedelta(days=r[11])).isoformat(timespec="seconds") if r[11] is not None else None
             store._exec(
                 "INSERT INTO requests (id, shipper_user_id, origin_city, destination_city, goods, "
                 "weight_tonnes, vehicle_type, pickup_date, budget_inr, status, created_at, confirmed_at, "

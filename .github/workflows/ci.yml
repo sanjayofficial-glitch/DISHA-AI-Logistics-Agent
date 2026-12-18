@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - feature/disha-langgraph
+      - main
   pull_request:
     branches:
       - feature/disha-langgraph
+      - main
 
 jobs:
   backend:
@@ -17,7 +19,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install dependencies
         working-directory: disha-agent
@@ -26,6 +28,9 @@ jobs:
       - name: Run tests
         working-directory: disha-agent
         run: python -m pytest tests -q
+
+      - name: Build Docker image
+        run: docker build -t disha-agent ./disha-agent
 
   frontend:
     runs-on: ubuntu-latest

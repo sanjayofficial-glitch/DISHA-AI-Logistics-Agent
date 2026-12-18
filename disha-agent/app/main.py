@@ -28,7 +28,7 @@ from .logging_config import configure_logging, get_logger
 from .memory.store import MemoryStore
 from .providers import get_provider, synthesize_with_waterfall
 from .service import service
-from .voice import SttUnavailable, VoiceCommandError, process_voice_command, sessions as voice_sessions
+from .voice import SttUnavailable, VoiceCommandError, process_voice_command, sessions as voice_sessions, speakable_text
 
 configure_logging()
 logger = get_logger(__name__)
@@ -52,7 +52,16 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title=settings.app_name, version=settings.version, lifespan=lifespan)
+_is_prod = settings.environment == "production"
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.version,
+    lifespan=lifespan,
+    # No unauthenticated API schema disclosure in production.
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -119,7 +128,7 @@ class SearchBody(BaseModel):
 class VoiceStartBody(BaseModel):
     role: Literal["shipper", "trucker"]
     mode: Literal["guided", "freeform"] = "guided"
-    language: Literal["en", "hi"] = "en"
+    language: Literal["en", "hi", "od"] = "en"
 
 
 class VoiceTurnBody(BaseModel):
@@ -171,22 +180,42 @@ def health():
         store = get_store()
         store.get_market_stats()
     except Exception:
+        # In Supabase mode get_store() requires a caller JWT, so a bare
+        # healthcheck would always fail. Ping REST with the anon key:
+        # any HTTP response means the database endpoint is reachable.
         db_ok = False
-    return {
+        if settings.supabase_url and settings.supabase_anon_key:
+            try:
+                import httpx
+
+                resp = httpx.get(
+                    f"{settings.supabase_url.rstrip('/')}/rest/v1/",
+                    headers={"apikey": settings.supabase_anon_key},
+                    timeout=3.0,
+                )
+                db_ok = resp.status_code < 500
+            except Exception:
+                db_ok = False
+    body = {
         "service": settings.app_name,
         "version": settings.version,
         "environment": settings.environment,
         "database": "reachable" if db_ok else "unreachable",
         "demo_mode": settings.demo_mode,
-        "status": "ok",
+        "status": "ok" if db_ok else "degraded",
     }
+    # Honest signal: a dead database must fail healthchecks, not pass them.
+    if not db_ok:
+        return JSONResponse(status_code=503, content=body)
+    return body
 
 
 # ---------------------------------------------------------------------------
 # Demo login (dev only)
 # ---------------------------------------------------------------------------
 @app.post("/auth/demo-login")
-def demo_login(body: DemoLoginBody):
+def demo_login(req: Request, body: DemoLoginBody):
+    _check_rate_limit(f"demo-login:{req.client.host if req.client else 'unknown'}", "demo_login", 60)
     if not settings.demo_login_enabled:
         raise HTTPException(status_code=403, detail="demo login disabled in this configuration")
     token = create_dev_token(body.user_id)
@@ -281,6 +310,9 @@ async def chat(req: Request, body: ChatBody):
             await asyncio.sleep(0.01)
         payload = {
             "type": "done",
+            "reply": reply,
+            "spoken_reply": result.get("spoken_reply"),
+            "clarification": result.get("clarification"),
             "status": result.get("status"),
             "authenticated": True,
             "thread_id": result.get("thread_id"),
@@ -304,10 +336,11 @@ async def chat(req: Request, body: ChatBody):
 # Voice intake (hands-free spoken request building)
 # ---------------------------------------------------------------------------
 @app.post("/voice/intake/start")
-def voice_intake_start(body: VoiceStartBody, user_id: str = Depends(require_user)):
+def voice_intake_start(body: VoiceStartBody, user_id: str = Depends(require_user),
+                       auth: tuple[str, str] = Depends(require_token)):
     """Start a voice intake session for the current user (shipper or trucker)."""
     _check_rate_limit(user_id, "voice", 60)
-    session = voice_sessions.new(user_id, body.role, body.mode, body.language)
+    session = voice_sessions.new(user_id, body.role, body.mode, body.language, token=auth[1])
     ask = session.first_ask()
     resp = session.response(get_provider().name)
     resp["ask"] = ask
@@ -315,11 +348,14 @@ def voice_intake_start(body: VoiceStartBody, user_id: str = Depends(require_user
 
 
 @app.post("/voice/intake/turn")
-def voice_intake_turn(body: VoiceTurnBody, user_id: str = Depends(require_user)):
+def voice_intake_turn(body: VoiceTurnBody, user_id: str = Depends(require_user),
+                      auth: tuple[str, str] = Depends(require_token)):
     """Advance a voice session with one spoken transcript (or a button
     confirm). Returns the next prompt, confirmation, or final result."""
     _check_rate_limit(user_id, "voice", 60)
     session = voice_sessions.get(body.session_id, user_id)
+    if session is not None:
+        session.token = auth[1]
     if session is None:
         raise HTTPException(status_code=404, detail="voice session not found or expired")
     transcript = (body.transcript or "").strip()
@@ -343,6 +379,12 @@ async def voice_command(request: Request, user_id: str = Depends(require_user),
     """
     _check_rate_limit(user_id, "voice", 60)
     token = auth[1]
+    # Bound audio uploads before buffering: a spoken command is seconds of
+    # audio, never hundreds of MB. Reject early on Content-Length.
+    _MAX_AUDIO_BYTES = 25 * 1024 * 1024
+    _clen = request.headers.get("content-length") or ""
+    if _clen.isdigit() and int(_clen) > _MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="audio upload too large (max 25 MB)")
     ctype = request.headers.get("content-type", "").lower()
 
     audio_bytes = None
@@ -360,6 +402,8 @@ async def voice_command(request: Request, user_id: str = Depends(require_user),
             audio_file = form.get("audio_file")
             if audio_file is not None:
                 audio_bytes = await audio_file.read()
+                if len(audio_bytes) > _MAX_AUDIO_BYTES:
+                    raise HTTPException(status_code=413, detail="audio upload too large (max 25 MB)")
                 audio_filename = getattr(audio_file, "filename", None) or "audio.webm"
             transcript = form.get("transcript") or None
             role = form.get("role") or None
@@ -375,8 +419,11 @@ async def voice_command(request: Request, user_id: str = Depends(require_user),
             role = body.role
             language = body.language
             thread_id = body.thread_id
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"invalid voice command payload: {exc}") from exc
+        logger.error("voice_command_bad_payload: %s", exc)
+        raise HTTPException(status_code=422, detail="invalid voice command payload") from exc
 
     try:
         result = await asyncio.to_thread(
@@ -431,6 +478,8 @@ async def disha_tts(req: Request, body: DishaTtsBody):
     text = " ".join(body.text.split()).strip()
     if not text:
         raise HTTPException(status_code=422, detail="text is empty")
+    # Speak numbers/currency the human way, not as characters/symbols.
+    text = speakable_text(text)
     result = await asyncio.to_thread(synthesize_with_waterfall, text, body.lang)
     if not isinstance(result, dict):
         result = {"tts_provider": "browser_speech", "text": text}
@@ -450,6 +499,7 @@ def onboarding_complete(body: OnboardingProfileBody, user_id: str = Depends(requ
     """Save the user's onboarding profile and automatically seed structured
     summary facts into long-term memory so LangGraph turns use them as the
     personal coordinator's defaults."""
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
     profile = _user_store.upsert_profile(user_id, body.model_dump())
     facts = _memory.seed_onboarding_facts(user_id, profile)
     _event_store.append(
@@ -491,6 +541,7 @@ def approve(body: ApproveBody, auth: tuple[str, str] = Depends(require_token)):
 
 @app.post("/reject")
 def reject(body: ApproveBody, auth: tuple[str, str] = Depends(require_token)):
+    _check_rate_limit(auth[0], "write", settings.write_rate_limit_per_min)
     result = service.reject(auth[1], body.thread_id)
     if result.get("status") == "forbidden":
         raise HTTPException(status_code=403, detail=result.get("error"))
@@ -745,7 +796,7 @@ async def disha_chat(body: DishaChatBody, user_id: str = Depends(require_user),
         return _disha_error_response(exc.status_code, str(exc.detail))
     except Exception as exc:
         logger.error("disha_chat_failed: %s", exc)
-        return _disha_error_response(500, f"service failure: {exc}")
+        return _disha_error_response(500, "service failure")
     if not isinstance(result, dict):
         return _disha_error_response(500, "service failure: invalid service response")
     if result.get("status") == "error":
@@ -788,6 +839,7 @@ async def disha_chat(body: DishaChatBody, user_id: str = Depends(require_user),
 @app.post("/api/disha/approve")
 def disha_approve(body: DishaApproveBody, auth: tuple[str, str] = Depends(require_token)):
     """LoadSaathi widget approval: approve=true approves, false rejects."""
+    _check_rate_limit(auth[0], "write", settings.write_rate_limit_per_min)
     action_id = body.actionId or body.thread_id
     if not action_id:
         return _disha_error_response(422, "actionId or thread_id is required", approved=False)
@@ -798,7 +850,7 @@ def disha_approve(body: DishaApproveBody, auth: tuple[str, str] = Depends(requir
         return _disha_error_response(exc.status_code, str(exc.detail), approved=False)
     except Exception as exc:
         logger.error("disha_approve_failed: %s", exc)
-        return _disha_error_response(500, f"service failure: {exc}", approved=False)
+        return _disha_error_response(500, "service failure", approved=False)
     if not isinstance(result, dict):
         result = {"result": result}
     if result.get("status") == "forbidden":
@@ -860,12 +912,14 @@ def list_memory(user_id: str = Depends(require_user)):
 
 @app.post("/memory")
 def add_memory(body: FactBody, user_id: str = Depends(require_user)):
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
     fact = _memory.add_fact(user_id, body.text)
     return {"fact": fact}
 
 
 @app.patch("/memory/{fact_id}")
 def update_memory(fact_id: str, body: FactBody, user_id: str = Depends(require_user)):
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
     fact = _memory.update_fact(user_id, fact_id, body.text)
     if fact is None:
         raise HTTPException(status_code=404, detail="fact not found")
@@ -874,6 +928,7 @@ def update_memory(fact_id: str, body: FactBody, user_id: str = Depends(require_u
 
 @app.delete("/memory/{fact_id}")
 def delete_memory(fact_id: str, user_id: str = Depends(require_user)):
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
     if not _memory.delete_fact(user_id, fact_id):
         raise HTTPException(status_code=404, detail="fact not found")
     return {"deleted": True}
@@ -932,7 +987,7 @@ def trucker_shipments(user_id: str = Depends(require_user), auth: tuple[str, str
              "budget_inr": row.get("budget_inr"), "pickup_date": row.get("pickup_date")},
             "find_load",
         )
-        item = dict(row)
+        item = {k: v for k, v in dict(row).items() if not k.endswith("_user_id")}
         item["score"] = scored["total_score"]
         item["factors"] = scored["factors"]
         item["explanation"] = scored["explanation"]
@@ -953,8 +1008,7 @@ def trucker_offers(user_id: str = Depends(require_user), auth: tuple[str, str] =
 def notifications(user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
     store = get_store(auth[1])
     try:
-        rows = store._q("SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 50",
-                         (user_id,)) if hasattr(store, "_q") else []
+        rows = store.get_user_notifications(user_id)
     except Exception:
         rows = []
     return {"notifications": rows}
@@ -979,7 +1033,10 @@ def tracking_status(request_id: str, user_id: str = Depends(require_user), auth:
         has_offer = any(o.get("transporter_user_id") == user_id for o in offers)
         if not has_offer:
             raise HTTPException(status_code=403, detail="not authorized to track this request")
-    return {"request": status, "is_demo": True, "source": "synthetic_seed_data"}
+    # Owner id was fetched only for the check above; never return it.
+    public_status = {k: v for k, v in status.items() if k != "shipper_user_id"}
+    return {"request": public_status, "is_demo": settings.demo_mode,
+            "source": "synthetic_seed_data" if settings.demo_mode else "live"}
 
 
 @app.get("/api/tracking/{request_id}/milestones")
@@ -1000,20 +1057,28 @@ def tracking_milestones(request_id: str, user_id: str = Depends(require_user), a
     return {"request_id": request_id, "trip_id": trip_id, "milestones": milestones}
 
 
+class MilestoneBody(BaseModel):
+    milestone: str = Field(min_length=1, max_length=50)
+    note: str = Field(default="", max_length=500)
+
+
 @app.post("/api/tracking/{trip_id}/milestones")
 def tracking_record_milestone(
     trip_id: str,
-    body: dict,
+    body: MilestoneBody,
     user_id: str = Depends(require_user),
     auth: tuple[str, str] = Depends(require_token),
 ):
-    """Record a transit milestone (trucker status update)."""
+    """Record a transit milestone (trucker status update). Only the trip's
+    own transporter may post milestones on it."""
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
     store = get_store(auth[1])
-    milestone = body.get("milestone", "")
-    note = body.get("note", "")
-    if not milestone:
-        raise HTTPException(status_code=400, detail="milestone is required")
-    return store.record_milestone(trip_id, user_id, milestone, note)
+    trip = store.get_trip(trip_id) if hasattr(store, "get_trip") else None
+    if trip is None:
+        raise HTTPException(status_code=404, detail="trip not found")
+    if trip.get("transporter_user_id") not in (None, user_id):
+        raise HTTPException(status_code=403, detail="only the trip's transporter can record milestones")
+    return store.record_milestone(trip_id, user_id, body.milestone, body.note)
 
 
 # ---------------------------------------------------------------------------
@@ -1033,6 +1098,7 @@ def support_create_ticket(
     auth: tuple[str, str] = Depends(require_token),
 ):
     """Create a support ticket."""
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
     store = get_store(auth[1])
     ticket = store.create_support_ticket(
         user_id=user_id,

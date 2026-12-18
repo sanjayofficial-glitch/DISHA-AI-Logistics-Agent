@@ -204,4 +204,8 @@ class MarketplaceStore(ABC):
     def get_user_support_tickets(self, user_id: str) -> list[dict]:
         """List all support tickets for a user."""
 
+    def get_user_notifications(self, user_id: str) -> list[dict]:
+        """List a user's notifications. Default: none (stores override)."""
+        return []
+
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { trackingStatus, trackingMilestones, TrackingStatus, TrackingMilestone } from "../lib/api";
 import { DemoBadge } from "../components/DemoBadge";
 import { GlassCard } from "../components/ui/GlassCard";
@@ -24,11 +25,15 @@ function MilestoneItem({ m }: { m: TrackingMilestone }) {
     delayed: { icon: Clock, color: "text-amber-400" },
   };
   const cfg = statusConfig[m.milestone] ?? { icon: MapPin, color: "text-slate-400" };
+  const Icon = cfg.icon;
   return (
     <div className="relative flex items-start gap-3 pl-4 py-2 border-l border-slate-700/50 first:pt-0 last:pb-0">
-      <span className={`absolute -left-[10px] top-1 w-3 h-3 rounded-full ${cfg.color}`} />
+      <span className={`absolute -left-[10px] top-1 w-3 h-3 rounded-full bg-current ${cfg.color}`} />
       <div>
-        <div className="text-sm font-medium text-slate-100">{m.milestone.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}</div>
+        <div className="text-sm font-medium text-slate-100 flex items-center gap-1.5">
+          <Icon size={13} className={cfg.color} />
+          {m.milestone.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
+        </div>
         {m.note && <div className="text-xs text-slate-400 mt-0.5">{m.note}</div>}
         <div className="text-[10px] text-slate-500">{formatDate(m.created_at)}</div>
       </div>
@@ -37,21 +42,27 @@ function MilestoneItem({ m }: { m: TrackingMilestone }) {
 }
 
 export function TrackingPage() {
-  const [requestId, setRequestId] = useState("");
+  const [searchParams] = useSearchParams();
+  const [requestId, setRequestId] = useState(() => searchParams.get("id") || "");
   const [status, setStatus] = useState<NonNullable<TrackingStatus["request"]> | null>(null);
   const [milestones, setMilestones] = useState<TrackingMilestone[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!requestId) return;
+  // Fetch only on explicit submit (button/Enter/deep link), never per
+  // keystroke: typing an id used to spam status+milestone requests.
+  const refresh = useCallback(async (idArg?: string) => {
+    const id = (idArg ?? requestId).trim();
+    if (!id) return;
     setBusy(true);
     setError(null);
     try {
-      const [s, m] = await Promise.all([trackingStatus(requestId), trackingMilestones(requestId)]);
+      const [s, m] = await Promise.all([trackingStatus(id), trackingMilestones(id)]);
       setStatus(s.request);
       setMilestones(m.milestones);
     } catch (e) {
+      setStatus(null);
+      setMilestones([]);
       setError(e instanceof Error ? e.message : "tracking failed");
     } finally {
       setBusy(false);
@@ -59,8 +70,11 @@ export function TrackingPage() {
   }, [requestId]);
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    const deepId = searchParams.get("id");
+    if (deepId) void refresh(deepId);
+    // Deep-link fetch once on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div className="max-w-3xl mx-auto py-6 space-y-6">
@@ -73,18 +87,23 @@ export function TrackingPage() {
           <DemoBadge />
         </div>
         <div className="flex items-center gap-2">
+          <label className="sr-only" htmlFor="tracking-id">Request ID</label>
           <input
+            id="tracking-id"
             value={requestId}
             onChange={(e) => setRequestId(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void refresh(); }}
             placeholder="Enter request ID (e.g. REQ-XXXX)"
             className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-disha-600/60 w-full md:w-64"
           />
           <button
-            onClick={refresh}
+            onClick={() => void refresh()}
             disabled={busy || !requestId.trim()}
-            className="press px-4 py-2 rounded-lg bg-disha-600 hover:bg-disha-500 text-white disabled:opacity-40 transition-colors min-h-[44px]"
+            aria-label="Track shipment"
+            className="press flex items-center gap-1.5 px-4 py-2 rounded-lg bg-disha-600 hover:bg-disha-500 text-white text-sm disabled:opacity-40 transition-colors min-h-[44px]"
           >
             <RefreshCw size={14} className={busy ? "animate-spin" : ""} />
+            Track
           </button>
         </div>
       </div>

@@ -70,6 +70,9 @@ def verify_token(token: str) -> TokenClaims:
                 "verify_exp": True,
                 "verify_iss": bool(settings.clerk_expected_issuer),
                 "verify_aud": bool(settings.clerk_expected_audience),
+                # exp and sub are mandatory claims: a token without expiry
+                # must never authenticate anywhere.
+                "require": ["exp", "sub"],
             },
         )
     except InvalidTokenError:

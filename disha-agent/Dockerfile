@@ -8,7 +8,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY data/route_distances.json ./data/route_distances.json
-RUN mkdir -p data
+RUN mkdir -p data \
+    && groupadd -r disha \
+    && useradd -r -g disha disha \
+    && chown -R disha:disha /srv
+USER disha
 
 ENV PORT=8080
 EXPOSE 8080

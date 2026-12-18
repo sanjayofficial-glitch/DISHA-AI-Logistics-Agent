@@ -9,14 +9,23 @@ export function useAudioLevel(active: boolean): number {
   const rafRef = useRef<number | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  // Stop the mic tracks we opened: closing only the AudioContext left the
+  // stream (and the browser mic indicator) running after listening ended.
+  const releaseMic = () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    ctxRef.current?.close().catch(() => {});
+    ctxRef.current = null;
+    analyserRef.current = null;
+  };
 
   useEffect(() => {
     if (!active) {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
-      ctxRef.current?.close().catch(() => {});
-      ctxRef.current = null;
-      analyserRef.current = null;
+      releaseMic();
       setLevel(0);
       return;
     }
@@ -28,6 +37,12 @@ export function useAudioLevel(active: boolean): number {
           const ctx = new AudioContext();
           ctxRef.current = ctx;
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          streamRef.current = stream;
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            streamRef.current = null;
+            return;
+          }
           const src = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 512;
@@ -57,6 +72,7 @@ export function useAudioLevel(active: boolean): number {
       cancelled = true;
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
+      releaseMic();
     };
   }, [active]);
 

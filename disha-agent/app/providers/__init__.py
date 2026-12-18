@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -43,21 +44,27 @@ __all__ = [
 ]
 
 _ollama_cache: Optional[bool] = None
+_ollama_cache_at: float = 0.0
+_OLLAMA_CACHE_TTL_S = 60.0
 
 
 def _ollama_available_cached() -> bool:
-    """Cache ollama availability for the process lifetime so we don't probe
-    the network on every request."""
-    global _ollama_cache
-    if _ollama_cache is None:
+    """Cache ollama availability briefly (60s) instead of for the process
+    lifetime: a dead Ollama must not stall every request forever, and a
+    newly started one should be picked up without a restart."""
+    global _ollama_cache, _ollama_cache_at
+    now = time.monotonic()
+    if _ollama_cache is None or (now - _ollama_cache_at) > _OLLAMA_CACHE_TTL_S:
         _ollama_cache = is_ollama_available()
+        _ollama_cache_at = now
     return _ollama_cache
 
 
 def reset_ollama_cache() -> None:
     """For tests: force re-probe of ollama availability."""
-    global _ollama_cache
+    global _ollama_cache, _ollama_cache_at
     _ollama_cache = None
+    _ollama_cache_at = 0.0
 
 
 def _provider_chain() -> list[BaseProvider]:
@@ -110,24 +117,37 @@ class WaterfallResult:
     attempts: list[str] = field(default_factory=list)
 
 
+_WATERFALL_BUDGET_S = 30.0
+
+
 def complete_with_waterfall(system: str, user: str, start: BaseProvider | None = None) -> WaterfallResult:
     """Try every provider in order; fall down on any failure (timeout,
-    connection error, HTTP 429, unparseable output). Demo always succeeds."""
+    connection error, HTTP 429, unparseable output). Demo always succeeds.
+
+    Honors settings.provider_retries (one immediate retry per provider for
+    transient failures) inside one overall time budget, so a request can
+    never stack five 20s timeouts past the platform proxy limit."""
     chain = _with_start(_provider_chain(), start)
     attempts: list[str] = []
+    started_at = time.monotonic()
+    retries = max(0, int(settings.provider_retries))
     for provider in chain:
         attempts.append(provider.name)
-        try:
-            text = provider.complete(system, user)
-            if text and text.strip():
-                return WaterfallResult(
-                    text=text.strip(),
-                    llm_provider=provider.name,
-                    demo_mode=(provider.name == "demo"),
-                    attempts=attempts,
-                )
-        except Exception:
-            continue
+        for _attempt in range(retries + 1):
+            if time.monotonic() - started_at > _WATERFALL_BUDGET_S:
+                break
+            try:
+                text = provider.complete(system, user)
+                if text and text.strip():
+                    return WaterfallResult(
+                        text=text.strip(),
+                        llm_provider=provider.name,
+                        demo_mode=(provider.name == "demo"),
+                        attempts=attempts,
+                    )
+                break
+            except Exception:
+                continue
     # Safety net: the demo provider never fails.
     text = DemoProvider().complete(system, user)
     return WaterfallResult(
@@ -144,10 +164,13 @@ def complete_structured_with_waterfall(
     deterministic demo planner is used (labeled demo)."""
     chain = _with_start(_provider_chain(), start)
     attempts: list[str] = []
+    started_at = time.monotonic()
     for provider in chain:
         attempts.append(provider.name)
         if not hasattr(provider, "complete_structured"):
             continue
+        if time.monotonic() - started_at > _WATERFALL_BUDGET_S:
+            break
         try:
             data = provider.complete_structured(system, user, schema)
             if isinstance(data, dict):
@@ -270,7 +293,9 @@ class GroqSTTProvider:
         import httpx
 
         headers = {"Authorization": f"Bearer {self._key}"}
-        data: dict = {}
+        # Pin the model: the Groq audio API requires/strongly expects it,
+        # and the earlier payload omitted it entirely.
+        data: dict = {"model": "whisper-large-v3-turbo"}
         if language:
             # Whisper expects short codes; app code "od" is Oriya = "or".
             base = language.strip().lower().split("-")[0].split("_")[0]

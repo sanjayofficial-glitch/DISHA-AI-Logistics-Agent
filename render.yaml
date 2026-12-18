@@ -10,6 +10,7 @@ services:
     runtime: docker
     dockerfilePath: ./disha-agent/Dockerfile
     dockerContext: ./disha-agent
+    healthCheckPath: /health
     envVars:
       - key: ENVIRONMENT
         value: production

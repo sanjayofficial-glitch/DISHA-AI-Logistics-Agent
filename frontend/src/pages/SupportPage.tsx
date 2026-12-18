@@ -92,8 +92,10 @@ export function SupportPage() {
         <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400 mb-4">New support ticket</h2>
         <div className="grid lg:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <label className="text-[10px] uppercase tracking-wide text-slate-500">Subject</label>
+            <label htmlFor="support-subject" className="text-[10px] uppercase tracking-wide text-slate-500">Subject</label>
             <input
+              id="support-subject"
+              required
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="e.g. Payment charged twice for the same booking"
@@ -101,8 +103,9 @@ export function SupportPage() {
             />
           </div>
           <div className="space-y-2">
-            <label className="text-[10px] uppercase tracking-wide text-slate-500">Priority</label>
+            <label htmlFor="support-priority" className="text-[10px] uppercase tracking-wide text-slate-500">Priority</label>
             <select
+              id="support-priority"
               value={priority}
               onChange={(e) => setPriority(e.target.value as "low" | "medium" | "high")}
               className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-disha-600/60 w-full"
@@ -114,8 +117,9 @@ export function SupportPage() {
           </div>
         </div>
         <div className="mt-4">
-          <label className="text-[10px] uppercase tracking-wide text-slate-500 block mb-1">Description</label>
+          <label htmlFor="support-description" className="text-[10px] uppercase tracking-wide text-slate-500 block mb-1">Description</label>
           <textarea
+            id="support-description"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Describe your issue in detail…"

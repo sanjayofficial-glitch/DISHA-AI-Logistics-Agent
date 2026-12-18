@@ -132,6 +132,9 @@ class SQLiteStore(MarketplaceStore):
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # Concurrent writers (chat + voice threads) otherwise fail instantly
+        # with "database is locked"; wait briefly instead.
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
 
@@ -196,7 +199,7 @@ class SQLiteStore(MarketplaceStore):
         return self._q1(
             "SELECT * FROM requests "
             "WHERE shipper_user_id=? AND origin_city=? AND destination_city=? "
-            "AND goods=? AND weight_tonnes=? AND status=? "
+            "AND LOWER(goods)=? AND weight_tonnes=? AND status=? "
             "ORDER BY created_at DESC LIMIT 1",
             (shipper_user_id, o, d, g, weight_tonnes, status),
         )
@@ -342,8 +345,14 @@ class SQLiteStore(MarketplaceStore):
             raise KeyError("offer not found")
         if offer["status"] != "pending":
             raise ValueError("only pending offers can be accepted")
-        self._exec("UPDATE shipment_requests SET status='accepted', decided_at=? WHERE id=?",
-                   (utcnow(), offer_id))
+        # Conditional update: a concurrent accept cannot also succeed.
+        cur = self._conn.execute(
+            "UPDATE shipment_requests SET status='accepted', decided_at=? WHERE id=? AND status='pending'",
+            (utcnow(), offer_id),
+        )
+        self._conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError("only pending offers can be accepted")
         return self.get_offer(offer_id) or offer
 
     def confirm_request(self, request_id: str) -> dict:
@@ -353,7 +362,13 @@ class SQLiteStore(MarketplaceStore):
         if req["status"] != "pending":
             raise ValueError("only pending requests can be confirmed")
         now = utcnow()
-        self._exec("UPDATE requests SET status='confirmed', confirmed_at=? WHERE id=?", (now, request_id))
+        cur = self._conn.execute(
+            "UPDATE requests SET status='confirmed', confirmed_at=? WHERE id=? AND status='pending'",
+            (now, request_id),
+        )
+        self._conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError("only pending requests can be confirmed")
         return self.get_request(request_id) or req
 
     def record_milestone(self, trip_id: str, user_id: str, milestone: str, note: str = "") -> dict:
@@ -380,10 +395,18 @@ class SQLiteStore(MarketplaceStore):
         )
 
     def get_request_status(self, request_id: str) -> dict | None:
+        # shipper_user_id is included for the endpoint's ownership check;
+        # the HTTP layer strips it from the public response.
         return self._q1(
-            "SELECT id, status, origin_city, destination_city, goods, weight_tonnes, "
+            "SELECT id, shipper_user_id, status, origin_city, destination_city, goods, weight_tonnes, "
             "pickup_date, budget_inr, created_at, confirmed_at FROM requests WHERE id=?",
             (request_id,),
+        )
+
+    def get_user_notifications(self, user_id: str) -> list[dict]:
+        return self._q(
+            "SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 50",
+            (user_id,),
         )
 
     def create_support_ticket(

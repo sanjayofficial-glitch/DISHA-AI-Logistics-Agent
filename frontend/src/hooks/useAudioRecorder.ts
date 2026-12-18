@@ -23,6 +23,21 @@ export function useAudioRecorder(): AudioRecorderApi {
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const resolveRef = useRef<((blob: Blob | null) => void) | null>(null);
+  const maxTimerRef = useRef<number | null>(null);
+
+  // Pick a mime type this browser actually supports (forcing webm breaks
+  // Safari, which records mp4). Empty string type = browser default.
+  const pickMimeType = (): string | undefined => {
+    const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg"];
+    for (const c of candidates) {
+      try {
+        if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(c)) return c;
+      } catch {
+        /* try next */
+      }
+    }
+    return undefined;
+  };
 
   const supported =
     typeof navigator !== "undefined" &&
@@ -30,6 +45,10 @@ export function useAudioRecorder(): AudioRecorderApi {
     typeof MediaRecorder !== "undefined";
 
   const cleanup = useCallback(() => {
+    if (maxTimerRef.current != null) {
+      window.clearTimeout(maxTimerRef.current);
+      maxTimerRef.current = null;
+    }
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     recRef.current = null;
@@ -37,6 +56,9 @@ export function useAudioRecorder(): AudioRecorderApi {
   }, []);
 
   const cancel = useCallback(() => {
+    // Resolve any pending stop() caller with null instead of hanging it.
+    resolveRef.current?.(null);
+    resolveRef.current = null;
     try {
       recRef.current?.stop();
     } catch {
@@ -55,12 +77,13 @@ export function useAudioRecorder(): AudioRecorderApi {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
       chunksRef.current = [];
-      const rec = new MediaRecorder(stream, { mimeType: "audio/webm" });
+      const mimeType = pickMimeType();
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       rec.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       rec.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || mimeType || "audio/webm" });
         cleanup();
         setState("idle");
         resolveRef.current?.(blob.size > 0 ? blob : null);
@@ -76,6 +99,12 @@ export function useAudioRecorder(): AudioRecorderApi {
       recRef.current = rec;
       rec.start();
       setState("recording");
+      // Hard duration cap (2 min): a forgotten mic must not upload forever.
+      maxTimerRef.current = window.setTimeout(() => {
+        if (recRef.current?.state === "recording") {
+          recRef.current.stop();
+        }
+      }, 120000);
     } catch {
       setError("Microphone unavailable — type your answer instead.");
       setState("error");

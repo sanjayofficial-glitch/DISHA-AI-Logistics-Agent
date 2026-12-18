@@ -7,6 +7,8 @@ Ownership model:
 """
 from __future__ import annotations
 
+import datetime as _dt
+import threading
 import uuid
 
 from . import events as events_mod
@@ -14,7 +16,25 @@ from .config import settings
 from .context import clear_request_context, set_request_context
 from .db.user_store import DishaUserStore
 from .graph import create_graph
+from .logging_config import get_logger
 from .providers import ProviderError
+
+logger = get_logger(__name__)
+
+# One lock per thread serializes approve(): two concurrent approvals (double
+# click, two tabs) must not both execute the same pending write.
+_approve_locks: dict[str, threading.Lock] = {}
+_approve_locks_guard = threading.Lock()
+_PENDING_TTL_SECONDS = 30 * 60
+
+
+def _thread_lock(thread_id: str) -> threading.Lock:
+    with _approve_locks_guard:
+        lock = _approve_locks.get(thread_id)
+        if lock is None:
+            lock = threading.Lock()
+            _approve_locks[thread_id] = lock
+        return lock
 
 
 class AgentService:
@@ -49,6 +69,26 @@ class AgentService:
         set_request_context(user_id, token)
         try:
             graph = self._ensure_graph()
+            # Thread ownership: a client-supplied thread_id must belong to
+            # the caller. Without this check, knowing another user's thread
+            # id leaks their intent/candidates and lets the caller approve
+            # their staged write (checkpoint user_id gets overwritten).
+            try:
+                _existing = graph.get_state(self._config(tid))
+                _owner = (_existing.values or {}).get("user_id") if _existing else None
+            except Exception:
+                _owner = None
+            if _owner and _owner != user_id:
+                return {
+                    "thread_id": tid,
+                    "status": "forbidden",
+                    "reply": "This conversation belongs to another user.",
+                    "provider": "",
+                    "approval_required": False,
+                    "pending_action": None,
+                    "candidates": [],
+                    "demo_mode": settings.demo_mode,
+                }
             profile = self._user_store.get_profile(user_id)
             # Conversational role (shipper vs trucker) for flow routing.
             # Server profile wins when present; the website's role hint is
@@ -82,23 +122,40 @@ class AgentService:
             return {
                 "thread_id": tid,
                 "status": "error",
-                "reply": f"AI provider unavailable. {exc}",
+                "reply": "The AI provider is unavailable right now. Please try again in a moment.",
                 "provider": "unavailable",
                 "approval_required": False,
                 "pending_action": None,
+            }
+        except Exception as exc:  # never die silently mid-stream after HTTP 200
+            logger.error("chat_failed: %s", exc)
+            return {
+                "thread_id": tid,
+                "status": "error",
+                "reply": "Something went wrong while processing that. Please try again.",
+                "provider": "unavailable",
+                "approval_required": False,
+                "pending_action": None,
+                "candidates": [],
+                "demo_mode": settings.demo_mode,
             }
         finally:
             clear_request_context()
 
     def approve(self, token: str, thread_id: str) -> dict:
         from .auth import verify_token
-        from . import events as events_mod
         from .nodes._shared import _run_tool
         from .database import get_store
 
         claims = verify_token(token)
         user_id = claims.sub
         graph = self._ensure_graph()
+        # Serialize approvals per thread: the read-check-execute-clear window
+        # must be atomic or two concurrent calls execute the same write twice.
+        with _thread_lock(thread_id):
+            return self._approve_locked(token, user_id, thread_id, graph, _run_tool, get_store)
+
+    def _approve_locked(self, token, user_id, thread_id, graph, _run_tool, get_store) -> dict:
         state = graph.get_state(self._config(thread_id))
         if not state or not state.values:
             return {"error": "thread not found", "status": "error"}
@@ -108,9 +165,26 @@ class AgentService:
         pa = state.values.get("pending_action")
         if not pa:
             return {"error": "nothing to approve", "status": "error"}
+        # Stale staged actions expire: prices/routes may have moved on.
+        created_raw = str(pa.get("created_at") or "")
+        if created_raw:
+            try:
+                created = _dt.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                age = (_dt.datetime.now(_dt.timezone.utc) - created).total_seconds()
+                if age > _PENDING_TTL_SECONDS:
+                    graph.update_state(
+                        self._config(thread_id),
+                        {"status": "error", "reply": "That action expired. Please start again.",
+                         "pending_action": None, "approval_required": False},
+                    )
+                    return {"status": "error", "reply": "That action expired. Please describe it again so I can prepare a fresh one."}
+            except ValueError:
+                pass
         set_request_context(user_id, token)
         try:
             # Revalidate JWT on approval — token must still be valid
+            from .auth import verify_token
+
             claims = verify_token(token)
             if claims.sub != user_id:
                 return {"error": "forbidden: token user mismatch", "status": "forbidden"}
@@ -143,11 +217,14 @@ class AgentService:
                     **stamps,
                 })
             else:
+                # Clear the pending action on failure: it must not be
+                # re-approvable forever. The user restates the request.
                 graph.update_state(
                     self._config(thread_id),
                     {
                         "status": "error",
                         "reply": f"The write failed: {result.error}",
+                        "pending_action": None,
                         "approval_required": False,
                     },
                 )
@@ -159,8 +236,8 @@ class AgentService:
                     "approval_required": False,
                     **stamps,
                 }
-        except ProviderError as exc:
-            return {"status": "error", "reply": f"AI provider unavailable. {exc}"}
+        except ProviderError:
+            return {"status": "error", "reply": "The AI provider is unavailable right now. Please try again in a moment."}
         finally:
             clear_request_context()
 
@@ -213,6 +290,31 @@ class AgentService:
 
     def _respond(self, thread_id: str, user_id: str, result: dict) -> dict:
         pending = result.get("pending_action")
+        # Strip counterparty owner ids from candidate extras before they
+        # leave the server (search results are shown to the other side).
+        _cands = []
+        for _c in result.get("candidates", []) or []:
+            if isinstance(_c, dict):
+                _cc = dict(_c)
+                _ex = _cc.get("extra")
+                if isinstance(_ex, dict):
+                    _cc["extra"] = {k: v for k, v in _ex.items() if not k.endswith("_user_id")}
+                _cands.append(_cc)
+            else:
+                _cands.append(_c)
+        _spoken = None
+        try:
+            from .voice import spoken_summary
+
+            _spoken = spoken_summary(
+                result.get("reply") or "",
+                status=result.get("status"),
+                pending_action=pending,
+                candidates=_cands,
+                language=str(result.get("language") or "en"),
+            )
+        except Exception:
+            _spoken = None
         return {
             "thread_id": thread_id,
             "status": result.get("status", "ok"),
@@ -228,11 +330,13 @@ class AgentService:
             "pending_action": pending,
             # Honor an explicit browse count ("5 loads dikhao") up to 20;
             # default stays 5 like before.
-            "candidates": result.get("candidates", [])[
+            "candidates": _cands[
                 : max(5, min(int((result.get("intent") or {}).get("limit") or 5), 20))
             ],
             "search_mode": result.get("search_mode"),
             "auto_filled": result.get("auto_filled") or None,
+            "quote": result.get("quote") or None,
+            "spoken_reply": _spoken,
             "demo_mode": result.get("demo_mode", settings.demo_mode),
         }
 

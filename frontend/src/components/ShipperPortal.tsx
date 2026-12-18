@@ -32,6 +32,7 @@ function formFromProfile(profile?: OnboardingProfile | null): FormState {
 export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null }) {
   const [form, setForm] = useState<FormState>(() => formFromProfile(profile));
   const [requests, setRequests] = useState<MarketplaceRequest[]>([]);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +49,8 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
       setRequests(await myRequests());
     } catch (e) {
       setError(e instanceof Error ? e.message : "failed to load requests");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -60,6 +63,35 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
   }
 
   async function submit() {
+    // Client validation mirrors the backend schema: nonsense never leaves
+    // the form as a chat message.
+    const weightNum = Number(form.weight);
+    if (!form.origin.trim() || !form.destination.trim()) {
+      setError("Pickup city and delivery city are both required.");
+      return;
+    }
+    if (form.origin.trim().toLowerCase() === form.destination.trim().toLowerCase()) {
+      setError("Pickup and delivery cities must be different.");
+      return;
+    }
+    if (!form.weight.trim() || !Number.isFinite(weightNum) || weightNum <= 0) {
+      setError("Enter a weight above 0 tonnes.");
+      return;
+    }
+    if (form.budget.trim()) {
+      const b = Number(form.budget);
+      if (!Number.isFinite(b) || b <= 0) {
+        setError("Budget must be a number above zero, or left blank.");
+        return;
+      }
+    }
+    if (form.date) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (form.date < today) {
+        setError("Pickup date cannot be in the past.");
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     setStatusLine(null);
@@ -77,8 +109,10 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
         setStatusLine(`Disha needs more detail: ${done.reply ?? ""}`);
       } else {
         setStatusLine(done.reply ?? "Request created.");
+        // Only clear on completion: rejecting or answering a follow-up
+        // question must not force the shipper to retype everything.
+        setForm(EMPTY);
       }
-      setForm(EMPTY);
       await refresh();
     } catch (e) {
       setError(
@@ -218,7 +252,7 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs text-slate-400">
             Weight (tonnes)
-            <input className={inputCls} type="number" value={form.weight} onChange={(e) => set("weight", e.target.value)} placeholder="8" />
+            <input className={inputCls} type="number" min="0" step="any" value={form.weight} onChange={(e) => set("weight", e.target.value)} placeholder="8" />
           </label>
           <label className="space-y-1 text-xs text-slate-400">
             Vehicle
@@ -233,11 +267,11 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs text-slate-400">
             Pickup date
-            <input className={inputCls} type="date" value={form.date} onChange={(e) => set("date", e.target.value)} />
+            <input className={inputCls} type="date" min={new Date().toISOString().slice(0, 10)} value={form.date} onChange={(e) => set("date", e.target.value)} />
           </label>
           <label className="space-y-1 text-xs text-slate-400">
             Budget (₹)
-            <input className={inputCls} type="number" value={form.budget} onChange={(e) => set("budget", e.target.value)} placeholder="40000" />
+            <input className={inputCls} type="number" min="0" step="any" value={form.budget} onChange={(e) => set("budget", e.target.value)} placeholder="40000" />
           </label>
         </div>
         {error && <div className="text-xs text-red-400">{error}</div>}
@@ -263,13 +297,15 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
 
       <GlassCard className="p-5">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400 mb-3">My requests</h2>
-        {requests.length === 0 && (
+        {loading && requests.length === 0 ? (
+          <p className="text-xs text-slate-500 py-6 text-center" role="status">Loading your requests…</p>
+        ) : requests.length === 0 ? (
           <EmptyState
             icon={<PackageSearch size={22} />}
             title="No requests yet"
             description="Create one in the form above or via Disha Chat."
           />
-        )}
+        ) : null}
         <div className="space-y-3">
           {requests.map((r) => (
             <div key={r.id} className="group glass rounded-xl border-b-0 p-4 lift hover:border-white/20">
@@ -301,6 +337,12 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
               {r.confirmed_at && (
                 <div className="text-[10px] text-slate-500 mt-2">confirmed {new Date(r.confirmed_at).toLocaleString()}</div>
               )}
+              <a
+                href={`#/tracking?id=${encodeURIComponent(r.id)}`}
+                className="inline-block text-[11px] text-disha-400 hover:text-disha-300 underline mt-2"
+              >
+                Track this shipment
+              </a>
             </div>
           ))}
         </div>

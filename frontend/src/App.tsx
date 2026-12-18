@@ -2,8 +2,9 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { HashRouter, Routes, Route, NavLink, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { ClerkProvider, useAuth, useSession, SignIn } from "@clerk/react";
-import { setClerkTokenGetter, clearSession, DemoUser, getOnboardingProfile, OnboardingProfile } from "./lib/api";
+import { setClerkTokenGetter, setAuthExpiredHandler, setDemoSession, clearSession, DemoUser, getOnboardingProfile, OnboardingProfile } from "./lib/api";
 import { DemoBadge } from "./components/DemoBadge";
+import { DemoLogin } from "./components/DemoLogin";
 import { Toaster } from "sonner";
 import { Command, Truck, PackageSearch, LogOut, Sparkles, Mic, MapPin, AlertTriangle } from "lucide-react";
 
@@ -64,17 +65,31 @@ function OnboardingSplash() {
 }
 
 function Shell() {
-  const { isSignedIn, userId, signOut } = useAuth();
+  const { isLoaded, isSignedIn, userId, signOut } = useAuth();
   const { session } = useSession();
   const [user, setUser] = useState<DemoUser | null>(null);
   const [ready, setReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [profile, setProfile] = useState<OnboardingProfile | null>(null);
   const [onboarding, setOnboarding] = useState<"checking" | "required" | "done">("checking");
-  const [skipped, setSkipped] = useState(false);
+  const [skipped, setSkipped] = useState(() => localStorage.getItem("disha_onboarding_skipped") === "1");
   const location = useLocation();
   const navigate = useNavigate();
 
+  // Any 401 anywhere means the session is gone: sign out and land back on
+  // the login screen instead of leaving a dead shell that keeps failing.
   useEffect(() => {
+    setAuthExpiredHandler(() => {
+      signOut().catch(() => undefined);
+      clearSession();
+      setUser(null);
+      setReady(true);
+    });
+    return () => setAuthExpiredHandler(null);
+  }, [signOut]);
+
+  useEffect(() => {
+    if (!isLoaded) return;
     if (!isSignedIn) {
       clearSession();
       setUser(null);
@@ -84,17 +99,27 @@ function Shell() {
     if (session) {
       setClerkTokenGetter(() => session.getToken({ template: "supabase" }));
       session.getToken({ template: "supabase" }).then(() => {
+        const claims = (session as unknown as { claims?: Record<string, unknown> }).claims;
+        const meta = claims?.metadata as Record<string, unknown> | undefined;
+        const metaRole = typeof meta?.role === "string" ? meta.role : "";
         setUser({
           user_id: userId!,
-          display_name: ((session as unknown as { claims?: Record<string, unknown> }).claims?.email as string) || userId!,
-          role: "shipper" as const,
+          display_name: (claims?.email as string) || userId!,
+          // Role may be refined below from the onboarding profile; Clerk
+          // metadata wins over the shipper default when present.
+          role: metaRole === "trucker" || metaRole === "transporter" ? "transporter" : "shipper",
         });
         setReady(true);
-      }).catch(() => setReady(true));
+      }).catch(() => {
+        // Template missing/misconfigured: show a recoverable error, do not
+        // silently trap the signed-in user on the SignIn screen.
+        setAuthError("We could not get a secure sign-in token. Please sign out and back in, or contact support if this keeps happening.");
+        setReady(true);
+      });
     } else {
       setReady(true);
     }
-  }, [isSignedIn, session, userId]);
+  }, [isLoaded, isSignedIn, session, userId]);
 
   // A new Shipper/Trucker registration lands here: if the saved profile is
   // not complete, the 3-step wizard takes over before the dashboard.
@@ -111,7 +136,14 @@ function Shell() {
       .then((res) => {
         if (cancelled) return;
         setProfile(res.profile);
-        setOnboarding(res.onboarding_completed ? "done" : "required");
+        // The saved profile is the role source of truth: a trucker whose
+        // Clerk metadata says shipper must still reach the Trucker Portal.
+        if (res.profile?.role) {
+          const role = res.profile.role === "trucker" ? "transporter" : "shipper";
+          setUser((prev) => (prev && prev.role !== role ? { ...prev, role } : prev));
+        }
+        const skippedBefore = localStorage.getItem("disha_onboarding_skipped") === "1";
+        setOnboarding(res.onboarding_completed || skippedBefore ? "done" : "required");
       })
       .catch(() => {
         // Backend unreachable: never trap the user behind the wizard.
@@ -125,6 +157,21 @@ function Shell() {
   if (!ready) return null;
 
   if (!user) {
+    if (authError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center">
+            <p className="text-sm text-red-300 mb-4">{authError}</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="press rounded-lg bg-disha-600 hover:bg-disha-500 text-white px-4 py-2 text-sm font-semibold min-h-[44px]"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      );
+    }
     return <SignIn />;
   }
 
@@ -140,10 +187,12 @@ function Shell() {
           onComplete={(p) => {
             setProfile(p);
             setOnboarding("done");
+            setUser((prev) => (prev ? { ...prev, role: p.role === "trucker" ? "transporter" : "shipper" } : prev));
             navigate(`/${p.role}/dashboard`);
           }}
           onSkip={() => {
             setSkipped(true);
+            localStorage.setItem("disha_onboarding_skipped", "1");
             navigate(`/${roleOf(user)}/dashboard`);
           }}
         />
@@ -185,6 +234,13 @@ function Shell() {
             ))}
           </nav>
           <div className="flex items-center gap-2 text-xs">
+            <NavLink
+              to="/onboarding"
+              className="text-slate-400 hover:text-slate-200 hidden sm:inline"
+              title="Edit your Disha profile"
+            >
+              Edit profile
+            </NavLink>
             <span className="text-slate-400 hidden sm:inline">{user.display_name}</span>
             <button
               onClick={() => {
@@ -267,9 +323,13 @@ function Shell() {
                       onComplete={(p) => {
                         setProfile(p);
                         setOnboarding("done");
+                        setUser((prev) => (prev ? { ...prev, role: p.role === "trucker" ? "transporter" : "shipper" } : prev));
                         navigate(`/${p.role}/dashboard`);
                       }}
-                      onSkip={() => navigate(-1)}
+                      onSkip={() => {
+                        localStorage.setItem("disha_onboarding_skipped", "1");
+                        navigate(`/${roleOf(user)}/dashboard`);
+                      }}
                     />
                   }
                 />
@@ -317,8 +377,95 @@ function Shell() {
   );
 }
 
+/** Demo shell used when no Clerk key is configured (local demo mode):
+ *  the DemoLogin accounts become reachable instead of a white screen. */
+function DemoShell() {
+  const [user, setUser] = useState<DemoUser | null>(null);
+  const location = useLocation();
+
+  if (!user) {
+    return (
+      <DemoLogin
+        onLogin={(token, u) => {
+          setDemoSession(token, u);
+          setUser(u);
+        }}
+      />
+    );
+  }
+
+  const logout = () => {
+    setDemoSession(null, null);
+    setUser(null);
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-ink-950">
+      <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur-md sticky top-0 z-20">
+        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-disha-500 to-disha-700 flex items-center justify-center text-white font-black shadow-glow-amber">
+              <Sparkles size={13} strokeWidth={1.6} />
+            </div>
+            <div className="leading-tight">
+              <div className="font-bold text-sm tracking-tight text-slate-50 font-display">DISHA</div>
+              <div className="text-[11px] text-slate-400">Demo mode</div>
+            </div>
+            <DemoBadge className="ml-2" />
+          </div>
+          <nav className="hidden md:flex items-center gap-1 text-xs" aria-label="Main navigation">
+            {NAV_ITEMS.filter((item) => item.roles.includes(roleOf(user))).map((item) => (
+              <NavLink
+                key={item.path}
+                to={item.path}
+                end={item.path === "/"}
+                className={({ isActive }) =>
+                  `flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap ${isActive ? "bg-disha-600/25 text-disha-400" : "text-slate-400 hover:text-slate-200"}`
+                }
+              >
+                {item.icon}
+                {item.label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-slate-400 hidden sm:inline">{user.display_name}</span>
+            <button onClick={logout} className="press p-1.5 rounded-lg text-slate-400 hover:text-red-400" title="Log out" aria-label="Log out">
+              <LogOut size={14} />
+            </button>
+          </div>
+        </div>
+      </header>
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 pb-24 md:pb-6">
+        <Suspense fallback={<RouteFallback />}>
+          <Routes location={location}>
+            <Route path="/" element={<ChatView />} />
+            <Route path="/voice" element={<VoiceIntake />} />
+            <Route path="/command" element={<CommandCenter />} />
+            <Route path="/tracking" element={<TrackingPage />} />
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="/shipper" element={roleOf(user) === "shipper" ? <ShipperPortal profile={null} /> : <Navigate to="/trucker" replace />} />
+            <Route path="/shipper/dashboard" element={roleOf(user) === "shipper" ? <ShipperPortal profile={null} /> : <Navigate to="/trucker" replace />} />
+            <Route path="/trucker" element={roleOf(user) === "trucker" ? <TruckerPortal profile={null} /> : <Navigate to="/shipper" replace />} />
+            <Route path="/trucker/dashboard" element={roleOf(user) === "trucker" ? <TruckerPortal profile={null} /> : <Navigate to="/shipper" replace />} />
+            <Route path="*" element={<ChatView />} />
+          </Routes>
+        </Suspense>
+      </main>
+    </div>
+  );
+}
+
 export default function App() {
-  const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+  const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined;
+  if (!publishableKey) {
+    return (
+      <HashRouter>
+        <DemoShell />
+        <Toaster position="top-right" richColors theme="dark" />
+      </HashRouter>
+    );
+  }
   return (
     <ClerkProvider publishableKey={publishableKey}>
       <HashRouter>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { motion } from "motion/react";
 import { metrics, Metrics, myRequests, MarketplaceRequest, threadEvents, ThreadEvent, threads, apiJson } from "../lib/api";
@@ -61,26 +61,6 @@ const statusDot = (s: string) => {
   return "bg-slate-700";
 };
 
-function Sparkline({ value }: { value: number }) {
-  const pts = [0.7, 0.82, 0.9, 1.0, 0.88, 0.95];
-  const maxV = value * 1.25;
-  const w = 72;
-  const h = 20;
-  const d = pts
-    .map((p, i) => {
-      const x = (i / (pts.length - 1)) * w;
-      const y = h - (p * value / maxV) * h;
-      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
-  return (
-    <svg width={w} height={h} className="text-disha-400/70">
-      <title>trend indicator</title>
-      <path d={d} stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 function Metric({ label, value }: { label: string; value: number | string | null }) {
   const num = typeof value === "number" ? value : null;
   return (
@@ -94,7 +74,6 @@ function Metric({ label, value }: { label: string; value: number | string | null
             <span className="text-xl font-bold tabular-nums text-slate-100">
               {typeof value === "string" ? value : Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 })}
             </span>
-            <Sparkline value={num} />
           </>
         )}
       </div>
@@ -134,25 +113,28 @@ export function CommandCenter() {
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
 
+  const inFlightRef = useRef(false);
+
   const refresh = useCallback(async () => {
+    // No overlapping polls and no polling in a hidden tab: the sequential
+    // waterfall otherwise stacks requests when the backend is slow.
+    if (inFlightRef.current || document.hidden) return;
+    inFlightRef.current = true;
     try {
       const tids = await threads();
       if (tids.length > 0) {
         const evs = await threadEvents(tids[0]);
         setEvents(evs);
         const pipe = emptyPipeline();
-        let working = false;
         for (const e of evs) {
           const key = NODE_ORDER.find((k) => k === e.node);
           if (key) {
+            // Only states actually recorded in events are shown; no
+            // fabricated "working" node is inferred from idle ones.
             if (e.status === "error") pipe[key] = "error";
             else if (e.status === "done") pipe[key] = "done";
-            else if (e.status === "working") working = true;
+            else if (e.status === "working") pipe[key] = "working";
           }
-        }
-        if (working) {
-          const firstIdle = NODE_ORDER.find((k) => pipe[k] === "idle");
-          if (firstIdle) pipe[firstIdle] = "working";
         }
         setPipeline(pipe);
       }
@@ -171,7 +153,7 @@ export function CommandCenter() {
             budget_inr: pending.budget_inr,
           }),
         });
-        setMatches(result.candidates);
+        setMatches(result.candidates ?? []);
       } else {
         setMatches([]);
       }
@@ -181,6 +163,7 @@ export function CommandCenter() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "failed to load command center");
     } finally {
+      inFlightRef.current = false;
       setReady(true);
     }
   }, []);

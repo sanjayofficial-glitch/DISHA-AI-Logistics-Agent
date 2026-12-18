@@ -79,12 +79,41 @@ def _demo_intent_fallback(message: str) -> dict:
 
 
 def _validate_intent(data: dict) -> dict | None:
-    """Best-effort validation of structured intent from a provider."""
+    """Validate structured intent from a provider.
+
+    Beyond the action allowlist: numeric fields are coerced and dropped
+    when negative/unparseable (a string weight from a weak LLM previously
+    crashed ranking), and past pickup dates are discarded so the flow
+    re-asks instead of booking in the past.
+    """
     if not isinstance(data, dict):
         return None
     if data.get("action") not in _ALLOWED_ACTIONS:
         return None
-    return data
+    out = dict(data)
+    for _f in ("weight_tonnes", "budget_inr"):
+        _v = out.get(_f)
+        if _v is None:
+            continue
+        try:
+            _fv = float(str(_v).replace(",", ""))
+        except (TypeError, ValueError):
+            out[_f] = None
+            continue
+        if _fv < 0 or (_f == "weight_tonnes" and _fv == 0):
+            out[_f] = None
+        else:
+            out[_f] = _fv
+    _date = out.get("pickup_date")
+    if isinstance(_date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", _date.strip()):
+        try:
+            import datetime as _dt
+
+            if _dt.date.fromisoformat(_date.strip()) < _dt.date.today():
+                out["pickup_date"] = None
+        except ValueError:
+            out["pickup_date"] = None
+    return out
 
 
 def _map_demo_plan_to_intent(plan: dict) -> dict:
@@ -245,7 +274,10 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
             role = "shipper"
 
     # --- Picking from the previous list ("dusra wala", "load 2") ----------
-    _sel = _selection_index(message)
+    # A browse count ("5 loads dikhao") must win over selection parsing:
+    # _selection_index alone reads the "5" as picking item 5.
+    _browse_count_msg = _count and ("loads" in low_msg or "trucks" in low_msg)
+    _sel = None if _browse_count_msg else _selection_index(message)
     _prev_candidates = previous_candidates or []
     if _sel and _prev_candidates and 1 <= _sel <= len(_prev_candidates):
         _prev_mode = state.get("search_mode") or (previous or {}).get("action")
@@ -336,8 +368,15 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                         intent["destination"] = _titled
             if len(detected) == 1:
                 city = detected[0]
+                _low_toks = {w.strip(".,!?;:") for w in message.lower().split()}
+                _says_origin = bool(_low_toks & {"se", "from"}) or "pickup" in message.lower() or "loading" in message.lower()
+                _says_dest = bool(_low_toks & {"tak", "ko"}) or "ke liye" in message.lower()
+                if _says_origin and not _says_dest and intent.get("origin") and intent.get("origin") != city:
+                    # Direction-worded correction ("nayi Sambalpur se hai"):
+                    # the user is fixing the origin, not answering destination.
+                    intent["origin"] = city
                 # Origin already filled? Then any new city is the destination.
-                if intent.get("origin") and not intent.get("destination"):
+                elif intent.get("origin") and not intent.get("destination"):
                     intent["destination"] = city
                 elif "origin" in prev_missing:
                     intent["origin"] = city
@@ -404,6 +443,49 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                     state,
                     "Where is delivery (destination city)?",
                     "Delivery kahan tak hai? Sheher ka naam batayein.")
+
+    # Create-request / send-offer completeness is recomputed from the merged
+    # fields (previously only search actions were). Without this, a fresh
+    # per-turn extraction kept its stale clarification alive forever, so
+    # multi-turn load posting looped even after every answer was given.
+    if intent.get("action") == "create_request":
+        _missing = []
+        if not intent.get("origin"):
+            _missing.append("origin")
+        if not intent.get("destination"):
+            _missing.append("destination")
+        intent["missing_fields"] = _missing
+        if not _missing:
+            intent["clarification"] = None
+        elif "origin" in _missing:
+            intent["clarification"] = bi(
+                state,
+                "Where is pickup (loading city)?",
+                "Loading kahan se hai? Sheher ka naam batayein.")
+        else:
+            intent["clarification"] = bi(
+                state,
+                "Where is delivery (destination city)?",
+                "Delivery kahan tak hai? Sheher ka naam batayein.")
+    elif intent.get("action") == "send_offer":
+        _missing = []
+        if not intent.get("request_id"):
+            _missing.append("request_id")
+        if intent.get("budget_inr") is None:
+            _missing.append("budget_inr")
+        intent["missing_fields"] = _missing
+        if not _missing:
+            intent["clarification"] = None
+        elif "request_id" in _missing:
+            intent["clarification"] = bi(
+                state,
+                "Which load should I offer on? Give the load number from the list, or the request id.",
+                "Kis load par offer dun? List wala number ya request id batayein.")
+        else:
+            intent["clarification"] = bi(
+                state,
+                "What price would you like to offer, in rupees?",
+                "Kitna bhada offer karna hai, rupaye me batayein?")
     return intent
 
 
@@ -577,7 +659,18 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
         result = _run_tool("search_trips", store, {"origin": origin, "destination": destination})
         state["search_mode"] = "find_truck"
     else:
-        result = _run_tool("search_shipments", store, {"origin": origin, "destination": destination})
+        from ..config import settings as _settings
+
+        if _settings.supabase_url and _settings.supabase_anon_key:
+            # Live mode: offers FK to requests(id), so load search must read
+            # pending requests, not shipments (offering on a shipment uuid
+            # would fail the FK). Demo SQLite keeps the shipments browse.
+            from ..tools.registry import ToolResult
+
+            _rows = store.search_pending_requests(origin, destination)
+            result = ToolResult(ok=True, tool="search_pending_requests", data={"rows": _rows, "count": len(_rows)})
+        else:
+            result = _run_tool("search_shipments", store, {"origin": origin, "destination": destination})
         state["search_mode"] = "find_load"
 
     if not result.ok:

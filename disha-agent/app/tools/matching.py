@@ -85,7 +85,8 @@ def _reliability_score(row: dict) -> tuple[float, str]:
     s = row.get("reliability_score")
     if s is None:
         return 0.5, "reliability unknown (neutral)"
-    return round(float(s), 3), f"transporter reliability {float(s):.2f}"
+    clamped = max(0.0, min(1.0, float(s)))
+    return round(clamped, 3), f"transporter reliability {clamped:.2f}"
 
 
 def score_candidate(row: dict, intent: dict, mode: str) -> dict:
@@ -141,7 +142,13 @@ def rank_candidates(rows: list[dict], intent: dict, mode: str) -> list[dict]:
             "total_score": scored["total_score"],
             "factors": scored["factors"],
             "explanation": scored["explanation"],
-            "extra": {k: v for k, v in row.items() if k not in ("origin_city", "destination_city", "id")},
+            # Never ship counterparty owner ids to searchers: they are
+            # personal identifiers and the targeting handles for IDORs.
+            "extra": {
+                k: v for k, v in row.items()
+                if k not in ("origin_city", "destination_city", "id")
+                and not k.endswith("_user_id")
+            },
             "is_demo": True,
             "source": "synthetic_seed_data",
         }

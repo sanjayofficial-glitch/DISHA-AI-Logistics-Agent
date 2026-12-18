@@ -129,7 +129,18 @@ def _build_graph(checkpointer):
         END: END,
     })
     g.add_edge("ls04_quote_agent", END)
-    g.add_edge("ls06_booking_confirmation", "coordinate")
+
+    def route_from_ls06(state):
+        # A failed booking validation must END here: coordinate would
+        # otherwise re-stage an empty confirm_request for approval.
+        if state.get("status") == "error":
+            return END
+        return "coordinate"
+
+    g.add_conditional_edges("ls06_booking_confirmation", route_from_ls06, {
+        "coordinate": "coordinate",
+        END: END,
+    })
 
     # Existing understand node flow (general chat fallback)
     def after_understand(state):

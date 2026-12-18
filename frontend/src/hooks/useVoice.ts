@@ -15,7 +15,7 @@ interface VoiceApi {
   startListening: () => void;
   stopListening: () => void;
   speak: (text: string) => void;
-  speakAudio: (audioB64: string | null | undefined, fallbackText?: string) => void;
+  speakAudio: (audioB64: string | null | undefined, fallbackText?: string, format?: string | null) => void;
   stopSpeaking: () => void;
   muted: boolean;
   toggleMuted: () => void;
@@ -40,6 +40,24 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
   onTranscriptRef.current = onTranscript;
   const autoRestartRef = useRef(false);
   const langRef = useRef(opts?.lang ?? "en-IN");
+  // Every auto-restart timer is tracked so stop/unmount can cancel them:
+  // untracked timers restarted the mic after the user pressed stop or left.
+  const timersRef = useRef<number[]>([]);
+  const clearRestartTimers = useCallback(() => {
+    for (const t of timersRef.current) window.clearTimeout(t);
+    timersRef.current = [];
+  }, []);
+  const scheduleRestart = useCallback((ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((x) => x !== id);
+      try {
+        recRef.current?.start();
+      } catch {
+        /* already started */
+      }
+    }, ms);
+    timersRef.current.push(id);
+  }, []);
 
   const supported = typeof SpeechRecognitionImpl !== "undefined";
 
@@ -74,42 +92,51 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
         if (final) onTranscriptRef.current(final, true);
         if (autoRestartRef.current) {
           // keep the hands-free loop alive: listen again after a short pause
-          window.setTimeout(() => {
-            try {
-              recRef.current?.start();
-            } catch {
-              /* noop */
-            }
-          }, 400);
+          scheduleRestart(400);
         } else {
           setState("idle");
         }
       }
     };
     rec.onerror = (event: any) => {
-      setError(`Voice error: ${event?.error ?? "unknown"}. Typing works as normal.`);
-      setState("error");
-      setTimeout(() => setState("idle"), 1500);
-      if (autoRestartRef.current) {
-        window.setTimeout(() => {
-          try {
-            recRef.current?.start();
-          } catch {
-            /* noop */
-          }
-        }, 700);
+      const kind = String(event?.error ?? "unknown");
+      // Permission/capture failures must never auto-restart: retrying every
+      // 700ms spams the permission prompt forever ("ghost listening").
+      const fatal = kind === "not-allowed" || kind === "audio-capture" || kind === "service-not-allowed";
+      if (kind !== "no-speech" && kind !== "aborted") {
+        setError(
+          fatal
+            ? "Microphone permission was denied. Allow mic access in the browser, or type instead."
+            : `Voice error: ${kind}. Typing works as normal.`,
+        );
+        setState("error");
+        setTimeout(() => setState("idle"), 1500);
+      } else {
+        setState("idle");
+      }
+      if (autoRestartRef.current && !fatal) {
+        scheduleRestart(700);
       }
     };
     rec.onend = () => setState((s) => (s === "speaking" ? s : "idle"));
     recRef.current = rec;
     return () => {
+      clearRestartTimers();
       try {
         rec.abort();
       } catch {
         /* noop */
       }
+      recRef.current = null;
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        /* noop */
+      }
+      audioRef.current?.pause();
+      audioRef.current = null;
     };
-  }, [supported]);
+  }, [supported, scheduleRestart, clearRestartTimers]);
 
   const startListening = useCallback(() => {
     setError(null);
@@ -122,13 +149,14 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
   }, []);
 
   const stopListening = useCallback(() => {
+    clearRestartTimers();
     try {
       recRef.current?.stop();
     } catch {
       /* noop */
     }
     setInterim("");
-  }, []);
+  }, [clearRestartTimers]);
 
   const speak = useCallback(
     (text: string) => {
@@ -140,47 +168,29 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
       u.onend = () => {
         setState("idle");
         if (autoRestartRef.current) {
-          window.setTimeout(() => {
-            try {
-              recRef.current?.start();
-            } catch {
-              /* noop */
-            }
-          }, 350);
+          scheduleRestart(350);
         }
       };
       u.onerror = () => {
         setState("idle");
         if (autoRestartRef.current) {
-          window.setTimeout(() => {
-            try {
-              recRef.current?.start();
-            } catch {
-              /* noop */
-            }
-          }, 350);
+          scheduleRestart(350);
         }
       };
       window.speechSynthesis.speak(u);
     },
-    [muted],
+    [muted, scheduleRestart],
   );
 
   // Play server-synthesized audio (Sarvam/Gnani WAV base64 from the voice
   // pipeline) when present; fall back to browser speech with the text.
   const speakAudio = useCallback(
-    (audioB64: string | null | undefined, fallbackText?: string) => {
+    (audioB64: string | null | undefined, fallbackText?: string, format?: string | null) => {
       if (muted) return;
       const finish = () => {
         setState("idle");
         if (autoRestartRef.current) {
-          window.setTimeout(() => {
-            try {
-              recRef.current?.start();
-            } catch {
-              /* noop */
-            }
-          }, 350);
+          scheduleRestart(350);
         }
       };
       if (!audioB64 || typeof window === "undefined") {
@@ -190,7 +200,8 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
       try {
         window.speechSynthesis?.cancel();
         audioRef.current?.pause();
-        const audio = new Audio(`data:audio/wav;base64,${audioB64}`);
+        const mime = format === "mp3" ? "audio/mpeg" : format === "ogg" || format === "opus" ? "audio/ogg" : "audio/wav";
+        const audio = new Audio(`data:${mime};base64,${audioB64}`);
         audioRef.current = audio;
         setState("speaking");
         audio.onended = finish;
@@ -207,7 +218,7 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
         else finish();
       }
     },
-    [muted, speak],
+    [muted, speak, scheduleRestart],
   );
 
   const stopSpeaking = useCallback(() => {

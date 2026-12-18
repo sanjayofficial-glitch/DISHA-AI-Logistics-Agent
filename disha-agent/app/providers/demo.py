@@ -143,6 +143,14 @@ def _extract_budget(text: str) -> float | None:
     m = re.search(r"budget\s+(\d+(?:,\d{3})*)", text)
     if m:
         return float(m.group(1).replace(",", ""))
+    # Bare offer price: "send offer ... at 38000" (amounts that large are
+    # money in freight messages; ids and years are filtered by the >=100
+    # rule plus the explicit "at" anchor).
+    m = re.search(r"\bat\s+(\d+(?:,\d{3})*(?:\.\d+)?)", text)
+    if m:
+        value = float(m.group(1).replace(",", ""))
+        if value >= 100:
+            return value
     return None
 
 
@@ -213,6 +221,22 @@ class DemoProvider(BaseProvider):
                     "'from Rourkela to Ranchi' with weight and date, or ask me to "
                     "'find loads' for your truck.")
         return intent.get("summary") or "OK"
+
+    def complete_structured(self, system: str, user: str, schema: dict | None = None) -> dict:
+        """Demo structured output is the deterministic plan itself.
+
+        The structured waterfall passes the full intake prompt, whose
+        "User request:" prefix and profile block poison the keyword
+        planner (the word "request" alone flipped searches into creates).
+        Extract just the user's message line, as the old fallback did."""
+        msg = user or ""
+        marker = "User request:"
+        if marker in msg:
+            msg = msg.split(marker, 1)[1]
+        for sep in ("\n\n[[", "\n\nThe user's saved profile", "\n[["):
+            if sep in msg:
+                msg = msg.split(sep, 1)[0]
+        return self.plan(msg.strip())
 
     # -- intent engine -----------------------------------------------------
     def plan(self, message: str) -> dict[str, Any]:

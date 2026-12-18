@@ -258,7 +258,9 @@ def test_disha_chat_service_failure_is_500_json_error(client, monkeypatch):
         headers=auth_headers(demo_token("disha-chat-boom")),
     )
     assert r.status_code == 500
-    assert "boom-service" in r.json()["error"]
+    # Internal exception text is logged server-side, never returned to clients.
+    assert r.json()["error"] == "service failure"
+    assert "boom-service" not in r.text
 
 
 def test_disha_chat_rate_limit_is_429(client, monkeypatch):

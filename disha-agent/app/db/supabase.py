@@ -167,9 +167,19 @@ class SupabaseStore(MarketplaceStore):
         })
 
     def accept_offer(self, offer_id: str) -> dict:
+        offer = self.get_offer(offer_id)
+        if offer is None:
+            raise KeyError("offer not found")
+        if str(offer.get("status") or "").lower() != "pending":
+            raise ValueError("only pending offers can be accepted")
         return self._update("shipment_requests", offer_id, {"status": "accepted", "decided_at": utcnow()})
 
     def confirm_request(self, request_id: str) -> dict:
+        request = self.get_request(request_id)
+        if request is None:
+            raise KeyError("request not found")
+        if str(request.get("status") or "").lower() != "pending":
+            raise ValueError("only pending requests can be confirmed")
         return self._update("requests", request_id, {"status": "confirmed", "confirmed_at": utcnow()})
 
     def record_milestone(self, trip_id: str, user_id: str, milestone: str, note: str = "") -> dict:
@@ -191,6 +201,7 @@ class SupabaseStore(MarketplaceStore):
         row = rows[0]
         return {
             "id": row["id"],
+            "shipper_user_id": row.get("shipper_user_id"),
             "status": row["status"],
             "origin_city": row["origin_city"],
             "destination_city": row["destination_city"],
@@ -221,3 +232,6 @@ class SupabaseStore(MarketplaceStore):
 
     def get_user_support_tickets(self, user_id: str) -> list[dict]:
         return self._rest("support_tickets", {"user_id": f"eq.{user_id}", "order": "created_at.desc"})
+
+    def get_user_notifications(self, user_id: str) -> list[dict]:
+        return self._rest("notifications", {"user_id": f"eq.{user_id}", "order": "created_at.desc", "limit": "50"})

@@ -44,6 +44,13 @@ def _seed_db():
 @pytest.fixture(autouse=True)
 def reset_between_tests():
     yield
+    # Rate-limiter buckets are process-global; reset them for test isolation.
+    try:
+        from app import main as _main
+
+        _main._ratelimits.clear()
+    except Exception:
+        pass
     import sqlite3
     conn = sqlite3.connect(str(settings.db_path))
     for table in RESET_TABLES:

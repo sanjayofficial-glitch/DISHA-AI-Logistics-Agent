@@ -32,6 +32,18 @@ export function VoiceIntake() {
   const [lastTranscript, setLastTranscript] = useState("");
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
+  // Rendered mirror of busyRef: ref flips alone never re-render, so buttons
+  // stayed visually enabled and no "thinking" state showed during calls.
+  const [busy, setBusy] = useState(false);
+  const setBusyBoth = (v: boolean) => {
+    busyRef.current = v;
+    setBusy(v);
+  };
+  // Session ref for the transcript callback: useVoice keeps calling the
+  // first-render handleTranscript, whose closure saw session=null forever,
+  // so browser-speech answers never advanced the guided session.
+  const sessionRef = useRef<VoiceTurnResponse | null>(null);
+  sessionRef.current = session;
 
   // Primary voice path: record audio → backend STT (Groq Whisper) → action.
   const recorder = useAudioRecorder();
@@ -57,7 +69,7 @@ export function VoiceIntake() {
     try {
       const resp = await voiceCommand({ audioBlob: blob, role, language });
       setCmdResult(resp);
-      if (resp.audio_b64) voice.speakAudio(resp.audio_b64, resp.spoken);
+      if (resp.audio_b64) voice.speakAudio(resp.audio_b64, resp.spoken, resp.audio_format);
       else if (resp.spoken) voice.speak(resp.spoken);
     } catch (e) {
       setError(
@@ -74,14 +86,30 @@ export function VoiceIntake() {
     setError(null);
     if (recorder.state === "recording") {
       const blob = await recorder.stop();
-      if (blob) await sendAudioCommand(blob);
+      if (!blob) return;
+      if (sessionRef.current) {
+        // Feed the server transcript INTO the guided session so the flow
+        // actually advances (previously Record was a separate silo).
+        try {
+          const resp = await voiceCommand({ audioBlob: blob, role, language });
+          const transcript = (resp.normalized_transcript || "").trim();
+          if (transcript) {
+            setLastTranscript(transcript);
+            await sendTurn(transcript);
+          } else {
+            setCmdResult(resp);
+            if (resp.spoken) voice.speak(resp.spoken);
+          }
+        } catch {
+          setError("Voice command failed — please retry or type instead.");
+        }
+        return;
+      }
+      await sendAudioCommand(blob);
       return;
     }
-    // If the guided session is active, record into it; otherwise a standalone command.
-    if (session && !busyRef.current) {
-      await recorder.start();
-      return;
-    }
+    // Never run browser SR and the recorder at the same time.
+    voice.stopListening();
     await recorder.start();
   }
 
@@ -112,11 +140,12 @@ export function VoiceIntake() {
   }
 
   async function sendTurn(transcript = "", confirm = false) {
-    if (!session || busyRef.current) return;
-    busyRef.current = true;
+    const current = sessionRef.current;
+    if (!current || busyRef.current) return;
+    setBusyBoth(true);
     setError(null);
     try {
-      const resp = await voiceTurn(session.session_id, transcript, confirm);
+      const resp = await voiceTurn(current.session_id, transcript, confirm);
       applyResponse(resp);
     } catch (e) {
       setError(
@@ -127,7 +156,7 @@ export function VoiceIntake() {
             : "Voice service unavailable — please retry.",
       );
     } finally {
-      busyRef.current = false;
+      setBusyBoth(false);
     }
   }
 
@@ -148,7 +177,7 @@ export function VoiceIntake() {
     setError(null);
     setLastTranscript("");
     if (busyRef.current) return;
-    busyRef.current = true;
+    setBusyBoth(true);
     try {
       voice.setLang(language === "hi" ? "hi-IN" : language === "od" ? "or-IN" : "en-IN");
       const resp = await voiceStart(role, mode, language);
@@ -159,7 +188,7 @@ export function VoiceIntake() {
     } catch (e) {
       setError(e instanceof ApiError && e.status === 429 ? "Too many voice requests — wait a moment." : "Could not start voice session — please retry.");
     } finally {
-      busyRef.current = false;
+      setBusyBoth(false);
     }
   }
 
@@ -260,7 +289,7 @@ export function VoiceIntake() {
 
           <button
             onClick={startNew}
-            disabled={busyRef.current}
+            disabled={busy}
             className="press w-full flex items-center justify-center gap-2 bg-disha-600 hover:bg-disha-500 text-white font-semibold rounded-xl py-3 transition-colors disabled:opacity-50"
           >
             <Mic size={16} /> Start voice session
@@ -273,7 +302,7 @@ export function VoiceIntake() {
         <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              {role === "shipper" ? "Shipper" : "Trucker"} · {mode === "guided" ? "Guided" : "Say-it-all"} · {language === "hi" ? "हिंदी" : "English"}
+              {role === "shipper" ? "Shipper" : "Trucker"} · {mode === "guided" ? "Guided" : "Say-it-all"} · {language === "hi" ? "हिंदी" : language === "od" ? "ଓଡ଼ିଆ" : "English"}
               {session.phase === "offer" && <span className="ml-2 text-disha-400">· offering</span>}
             </span>
             <div className="flex items-center gap-1.5">
@@ -291,7 +320,7 @@ export function VoiceIntake() {
             <div className="flex items-center gap-2 text-xs text-slate-400">
               {voice.state === "speaking" && <Loader2 size={13} className="animate-spin text-disha-400" />}
               <span className="font-medium text-slate-300">{STATUS_TEXT[session.status]}</span>
-              {busyRef.current && <span className="text-slate-500">· thinking…</span>}
+              {busy && <span className="text-slate-500">· thinking…</span>}
             </div>
 
             <button
@@ -369,14 +398,14 @@ export function VoiceIntake() {
               <div className="mt-3 flex gap-2">
                 <button
                   onClick={() => void sendTurn("", true)}
-                  disabled={busyRef.current}
+                  disabled={busy}
                   className="press flex items-center gap-1.5 bg-disha-600 hover:bg-disha-500 text-white text-xs font-semibold rounded-lg px-3 py-2"
                 >
                   <Check size={13} /> {session.phase === "offer" ? "Yes, send offer" : "Yes, post it"}
                 </button>
                 <button
                   onClick={() => void sendTurn("no")}
-                  disabled={busyRef.current}
+                  disabled={busy}
                   className="press flex items-center gap-1.5 border border-slate-700 text-slate-300 hover:bg-slate-800 text-xs font-semibold rounded-lg px-3 py-2"
                 >
                   <X size={13} /> No, {session.phase === "offer" ? "cancel" : "start over"}
@@ -395,7 +424,7 @@ export function VoiceIntake() {
                 {filledEntries.map(([k, v]) => (
                   <span key={k} className="px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-[11px] text-slate-300">
                     <span className="text-slate-500">{FIELD_LABELS[k] ?? k}: </span>
-                    {String(v)}
+                    {typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)}
                   </span>
                 ))}
               </div>
@@ -414,7 +443,7 @@ export function VoiceIntake() {
               </div>
               <button
                 onClick={toggleRecord}
-                disabled={cmdBusy || recorder.state === "error"}
+                disabled={cmdBusy}
                 className={`press flex items-center gap-1.5 text-xs font-semibold rounded-lg px-3 py-2 min-h-[36px] transition-colors ${
                   recorder.state === "recording"
                     ? "bg-red-500/20 border border-red-500/50 text-red-400 animate-pulse"
@@ -457,7 +486,7 @@ export function VoiceIntake() {
             />
             <button
               type="submit"
-              disabled={busyRef.current || !typed.trim()}
+              disabled={busy || !typed.trim()}
               className="press p-2.5 rounded-xl bg-disha-600/25 border border-disha-600/50 text-disha-400 hover:bg-disha-600/40 disabled:opacity-40"
             >
               <Send size={15} />
@@ -510,7 +539,7 @@ function VoiceCommandResultCard({
           {result.demo_mode && <DemoBadge />}
         </div>
         {result.audio_b64 && (
-          <audio controls className="mt-2 w-full h-8" src={`data:audio/webm;base64,${result.audio_b64}`} />
+          <audio controls className="mt-2 w-full h-8" src={`data:${result.audio_format === "mp3" ? "audio/mpeg" : "audio/wav"};base64,${result.audio_b64}`} />
         )}
       </div>
       {result.approval_required && result.pending_action && result.thread_id && (
@@ -533,7 +562,7 @@ function VoiceResultCard({ result }: { result: VoiceResult }) {  if (result.type
           <Check size={13} /> Request posted
         </div>
         <div className="mt-1.5 text-sm text-slate-200">
-          {r.origin_city} → {r.destination_city} · {r.goods || "goods"} · {r.weight_tonnes != null ? `${r.weight_tonnes}g t` : "weight TBD"} · {r.pickup_date || "date TBD"}
+          {r.origin_city} → {r.destination_city} · {r.goods || "goods"} · {r.weight_tonnes != null ? `${r.weight_tonnes} t` : "weight TBD"} · {r.pickup_date || "date TBD"}
         </div>
         <div className="text-[11px] text-slate-500 mt-1">ID {r.id} — visible in the Shipper Portal.</div>
       </div>
@@ -548,7 +577,7 @@ function VoiceResultCard({ result }: { result: VoiceResult }) {  if (result.type
           <Check size={13} /> Offer sent
         </div>
         <div className="mt-1.5 text-sm text-slate-200">
-          {String(o.request_id)} · ₹{Number(o.price_inr ?? 0).toLocaleString("en-IN")}
+          {String(o.request_id)}{o.price_inr != null ? ` · ₹${Number(o.price_inr).toLocaleString("en-IN")}` : ""}
         </div>
         <div className="text-[11px] text-slate-500 mt-1">ID {String(o.id)} — visible in the Trucker Portal.</div>
       </div>
@@ -567,10 +596,10 @@ function VoiceResultCard({ result }: { result: VoiceResult }) {  if (result.type
             <span className="text-sm font-medium text-slate-200">
               {c.origin_city} → {c.destination_city}
             </span>
-            <span className="text-[11px] font-semibold text-disha-400">{(c.total_score ?? 0).toFixed(0)}% match</span>
+            <span className="text-[11px] font-semibold text-disha-400">{Math.round((c.total_score ?? 0) * 100)}% match</span>
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            {String(c.extra?.goods ?? "")} · {(c.extra?.weight_tonnes as number | undefined) != null ? `${String(c.extra?.weight_tonnes)}g t` : ""} · {String(c.extra?.pickup_date ?? "")}
+            {String(c.extra?.goods ?? "")} · {(c.extra?.weight_tonnes as number | undefined) != null ? `${String(c.extra?.weight_tonnes)} t` : ""} · {String(c.extra?.pickup_date ?? "")}
           </div>
         </div>
       ))}

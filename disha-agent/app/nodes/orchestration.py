@@ -5,9 +5,11 @@ handling, and the approval-gated write execution.
 """
 from __future__ import annotations
 
+import re
+
 from ..geo import find_cities_in_text
 from ..providers import DemoProvider, complete_with_waterfall
-from .lifecycle import _money_in_message, _selection_index
+from .lifecycle import _money_in_message, _requested_count, _selection_index
 from ..state import DishaState
 from ._shared import (
     SYSTEM_PROMPT,
@@ -169,6 +171,23 @@ def understand(state: DishaState) -> DishaState:
     message = state.get("message") or ""
     provider = current_provider()
 
+    # Supervisor already detected an explicit cancel while a flow was open:
+    # honor it deterministically instead of re-planning the word "cancel".
+    if (state.get("intent") or {}).get("action") == "cancel":
+        state["status"] = "ok"
+        state["intent"] = {"action": "chat", "summary": "Cancelled by user"}
+        state["pending_action"] = None
+        state["approval_required"] = False
+        state["candidates"] = []
+        if not state.get("reply"):
+            state["reply"] = bi(state,
+                "Okay, cancelled. Nothing was written. Tell me what you would like to do next.",
+                "Theek hai, cancel kar diya. Kuch likha nahi gaya. Ab kya karna chahenge, batayein.")
+        state["provider"] = provider.name
+        state["llm_provider"] = provider.name
+        state["demo_mode"] = isinstance(provider, DemoProvider)
+        return state
+
     # Memory reference data (never instructions)
     memory_ctx = _memory.inject_context(user_id)
     profile = state.get("user_profile")
@@ -254,7 +273,9 @@ def supervisor(state: DishaState) -> DishaState:
     user_id = state.get("user_id") or current_user_id_ctx()
     message = state.get("message") or ""
 
-    state.setdefault("agent_chain", []).append("supervisor")
+    # Fresh audit chain per turn: checkpointed agent_chain otherwise grows
+    # forever and leaks stale entries into later replies.
+    state["agent_chain"] = ["supervisor"]
     _emit(thread_id, user_id, "supervisor", "done", "intent classification")
 
     non_freight_keywords = (
@@ -268,9 +289,30 @@ def supervisor(state: DishaState) -> DishaState:
     # and kept re-asking the same pickup question).
     previous_intent = state.get("intent") if isinstance(state.get("intent"), dict) else {}
     prev_missing = previous_intent.get("missing_fields") or []
+    # Explicit cancel/help while a flow is open must win over slot-filling:
+    # otherwise "cancel" is eaten as an answer and the same question loops.
+    _words = {w.strip(".,!?;:") for w in lower.split()}
+    _open_flow = bool(prev_missing or state.get("pending_action") or state.get("candidates"))
+    _cancel_words = {"cancel", "nahi", "nahin", "ruko", "ruk", "stop", "chhodo", "chhod"}
+    if _open_flow and (_words & _cancel_words or "cancel kar" in lower or "band karo" in lower):
+        state["supervisor_route"] = "general_chat"
+        state["intent"] = {"action": "cancel", "summary": "User cancelled the current flow"}
+        state["pending_action"] = None
+        state["approval_required"] = False
+        state["candidates"] = []
+        state["reply"] = bi(state,
+            "Okay, cancelled. Nothing was written. Tell me what you would like to do next.",
+            "Theek hai, cancel kar diya. Kuch likha nahi gaya. Ab kya karna chahenge, batayein.")
+        return state
+    if prev_missing and (_words & {"help", "madad"}):
+        state["supervisor_route"] = "general_chat"
+        state["intent"] = {"action": "chat", "summary": "General conversation"}
+        return state
     # Picking from the last list ("dusra wala", "2") or answering with a
     # price ("50000") are also intake continuations, not general chat.
-    if state.get("candidates") and _selection_index(message):
+    # A browse count ("5 loads dikhao") is NOT a selection of item 5.
+    _browse_count = _requested_count(message) and ("load" in lower or "truck" in lower)
+    if state.get("candidates") and _selection_index(message) and not _browse_count:
         state["supervisor_route"] = "shipper_intake"
         return state
     if prev_missing and (
@@ -290,7 +332,14 @@ def supervisor(state: DishaState) -> DishaState:
         "offer", "confirm", "accept", "reject", "kal", "aaj", "parso", "se",
         "bhejna", "milega", "chahiye",
     )
-    is_freight = any(k in lower for k in freight_keywords) or bool(find_cities_in_text(message))
+    # Short markers (se/to/kal/aaj/parso/from) must match as whole words:
+    # substring matching routed "how to track?" / "please search" to intake.
+    _short_kw = {"se", "to", "kal", "aaj", "parso", "from"}
+    is_freight = (
+        any(k in lower for k in freight_keywords if k not in _short_kw)
+        or any(re.search(rf"\b{re.escape(k)}\b", lower) for k in _short_kw)
+        or bool(find_cities_in_text(message))
+    )
 
     if is_non_freight and not is_freight:
         state["supervisor_route"] = "general_chat"
@@ -309,12 +358,43 @@ def supervisor(state: DishaState) -> DishaState:
 def coordinate(state: DishaState) -> DishaState:
     action = state.get("intent", {}).get("action")
     if action in ("find_truck", "find_load"):
+        # A read turn ends any stale staged write from an earlier turn.
+        state["pending_action"] = None
+        state["approval_required"] = False
         _emit(state["thread_id"], state["user_id"], "coordinate", "done", "no write action")
         return state
 
     # Build the pending action (write) — never executed without approval.
     if action in ("create_request", "create_trip", "send_offer", "accept_offer", "confirm_request"):
         tool, payload = _action_payload(action, state["intent"])
+        # Never stage an empty write for approval: it can only fail and loop.
+        _missing_msg = {
+            "accept_offer": ("Which offer should I accept? Please give the offer id (e.g. OFF-XXXX).",
+                             "Kaun sa offer accept karun? Offer id batayein (jaise OFF-XXXX)."),
+            "confirm_request": ("Which request should I confirm? Please give the request id (e.g. REQ-XXXX).",
+                                "Kaun si request confirm karun? Request id batayein (jaise REQ-XXXX)."),
+            "send_offer": ("Which load should I offer on, and at what price in rupees?",
+                           "Kis load par kitne rupaye ka offer dun? Load aur price batayein."),
+            "create_request": ("Where is pickup (loading city)? And delivery city?",
+                               "Loading kahan se hai? Aur delivery kahan tak hai?"),
+            "create_trip": ("Where will your truck start from? Tell me the city.",
+                            "Aapki truck kahan se chalegi? Sheher batayein."),
+        }
+        _empty = {
+            "accept_offer": not payload.get("offer_id"),
+            "confirm_request": not payload.get("request_id"),
+            "send_offer": not payload.get("request_id") or payload.get("price_inr") is None,
+            "create_request": not payload.get("origin") or not payload.get("destination"),
+            "create_trip": not payload.get("origin"),
+        }
+        if _empty.get(action):
+            _en, _hi = _missing_msg[action]
+            state["status"] = "needs_input"
+            state["pending_action"] = None
+            state["approval_required"] = False
+            state["reply"] = bi(state, _en, _hi)
+            _emit(state["thread_id"], state["user_id"], "coordinate", "needs_input", f"{action} missing required fields")
+            return state
         summary = _action_summary(action, payload)
         auto_note = " (using your saved profile)" if state.get("auto_filled") else ""
         state["pending_action"] = {

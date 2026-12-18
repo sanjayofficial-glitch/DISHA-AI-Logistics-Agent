@@ -143,6 +143,14 @@ class Settings(BaseSettings):
                     "LoadSaathi Supabase project into the host secret store; "
                     "never commit it."
                 )
+        if "*" in (self.allowed_origins or []):
+            # Credentialed wildcard CORS would let any website call the API
+            # with a stolen token; refuse to start with that footgun set.
+            raise ValueError(
+                "ALLOWED_ORIGINS must not contain '*': CORS is credentialed, "
+                "so a wildcard origin would expose authenticated endpoints "
+                "to every website. List the exact frontend origins."
+            )
         return self
 
     @property

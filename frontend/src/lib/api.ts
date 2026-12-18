@@ -13,21 +13,41 @@ export interface DemoUser {
 // session.getToken({ template: "supabase" }).
 let clerkGetToken: (() => Promise<string | null>) | null = null;
 
+// Demo-mode session (used when no Clerk publishable key is configured):
+// token + user kept in memory closures, never in web storage.
+let demoToken: string | null = null;
+let demoUser: DemoUser | null = null;
+
+export function setDemoSession(token: string | null, user: DemoUser | null) {
+  demoToken = token;
+  demoUser = user;
+}
+
+// Registered by the app shell: invoked on any 401 so the shell can sign
+// out and return to the login screen instead of failing silently forever.
+let authExpiredHandler: (() => void) | null = null;
+
+export function setAuthExpiredHandler(fn: (() => void) | null) {
+  authExpiredHandler = fn;
+}
+
 export function setClerkTokenGetter(fn: () => Promise<string | null>) {
   clerkGetToken = fn;
 }
 
 export async function getToken(): Promise<string | null> {
   if (clerkGetToken) return clerkGetToken();
-  return null;
+  return demoToken;
 }
 
 export function clearSession() {
   clerkGetToken = null;
+  demoToken = null;
+  demoUser = null;
 }
 
 export function getUser(): DemoUser | null {
-  return null;
+  return demoUser;
 }
 
 export class ApiError extends Error {
@@ -45,9 +65,29 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     ...(init.headers as Record<string, string> | undefined),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_URL}${path}`, { ...init, headers });
+  // Bounded waits: a hung backend must not spin the UI forever.
+  const timeoutMs = 30000;
+  let signal = init.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (!signal) {
+    const controller = new AbortController();
+    signal = controller.signal;
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, { ...init, headers, signal });
+  } catch (e) {
+    if (timer) clearTimeout(timer);
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new ApiError(0, "Request timed out — the backend took too long to respond. Please retry.");
+    }
+    throw e;
+  }
+  if (timer) clearTimeout(timer);
   if (res.status === 401) {
     clearSession();
+    authExpiredHandler?.();
   }
   return res;
 }
@@ -73,6 +113,9 @@ export interface ChatDone {
   thread_id: string;
   provider: string;
   reply: string;
+  spoken_reply?: string | null;
+  clarification?: string | null;
+  auto_filled?: Record<string, unknown> | null;
   approval_required: boolean;
   pending_action: PendingAction | null;
   candidates: Candidate[];
@@ -112,7 +155,13 @@ export async function chat(message: string, threadId?: string): Promise<{ chunks
   let done: ChatDone | null = null;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    const obj = JSON.parse(line);
+    let obj: { type?: string; text?: string };
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      // A proxy error page or stray line must not kill the whole chat.
+      continue;
+    }
     if (obj.type === "chunk") chunks.push(obj.text as string);
     else if (obj.type === "done") done = obj as ChatDone;
   }

@@ -247,3 +247,64 @@ create index if not exists idx_shipment_requests_created_at on shipment_requests
 create index if not exists idx_notifications_user on notifications(user_id);
 create index if not exists idx_notifications_read on notifications(read);
 create index if not exists idx_notifications_created_at on notifications(created_at desc);
+
+-- =====================================================================
+-- milestones (used by SupabaseStore.record_milestone / get_milestones;
+-- previously missing, so live tracking writes failed)
+-- =====================================================================
+create table if not exists milestones (
+    id uuid primary key default gen_random_uuid(),
+    trip_id uuid not null references trips(id) on delete cascade,
+    user_id uuid not null references auth.users(id),
+    milestone text not null,
+    note text default '',
+    created_at timestamptz not null default now()
+);
+
+alter table milestones enable row level security;
+
+create policy "milestones_select_parties" on milestones
+    for select to authenticated
+    using (
+        user_id = auth.uid()
+        or trip_id in (select id from trips where transporter_user_id = auth.uid())
+    );
+create policy "milestones_insert_transporter" on milestones
+    for insert to authenticated
+    with check (
+        user_id = auth.uid()
+        and trip_id in (select id from trips where transporter_user_id = auth.uid())
+    );
+
+create index if not exists idx_milestones_trip on milestones(trip_id);
+create index if not exists idx_milestones_created_at on milestones(created_at);
+
+-- =====================================================================
+-- support_tickets (used by SupabaseStore.create_support_ticket)
+-- =====================================================================
+create table if not exists support_tickets (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references auth.users(id),
+    subject text not null,
+    description text default '',
+    status text default 'open',
+    priority text default 'medium',
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+alter table support_tickets enable row level security;
+
+create policy "support_tickets_select_user" on support_tickets
+    for select to authenticated
+    using (user_id = auth.uid());
+create policy "support_tickets_insert_user" on support_tickets
+    for insert to authenticated
+    with check (user_id = auth.uid());
+create policy "support_tickets_update_user" on support_tickets
+    for update to authenticated
+    using (user_id = auth.uid())
+    with check (user_id = auth.uid());
+
+create index if not exists idx_support_tickets_user on support_tickets(user_id);
+create index if not exists idx_support_tickets_created_at on support_tickets(created_at desc);

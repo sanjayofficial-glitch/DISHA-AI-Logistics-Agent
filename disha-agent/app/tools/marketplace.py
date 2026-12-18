@@ -15,16 +15,18 @@ from ..tools.negotiation import compute_offer_expiry, NegotiationError
 from .matching import rank_candidates
 from .registry import Tool, register
 
-# Strict city cleaning: keep letters, digits and spaces only. This both
-# normalizes and eliminates any SQL/PostgREST injection attempt (quotes,
-# semicolons, comment markers etc. are stripped).
-_CITY_CLEAN = re.compile(r"[^a-zA-Z0-9 ]")
+# Strict city cleaning: keep Unicode letters, digits and spaces only. This
+# both normalizes and eliminates any SQL/PostgREST injection attempt (quotes,
+# semicolons, comment markers etc. are stripped). Devanagari city names must
+# survive: the previous ASCII-only pattern blanked every Hindi city typed
+# through the direct/portal paths.
+_CITY_CLEAN = re.compile(r"[^\w ]", flags=re.UNICODE)
 
 
 def clean_city(value: Any) -> str:
     if not isinstance(value, str):
         return ""
-    cleaned = _CITY_CLEAN.sub("", value.strip().lower())
+    cleaned = _CITY_CLEAN.sub("", value.strip().lower()).replace("_", " ")
     return re.sub(r"\s+", " ", cleaned).strip()[:100]
 
 
@@ -138,10 +140,32 @@ class CreateTransporterOfferArgs(BaseModel):
 
 
 def _create_transporter_offer(store, args: dict) -> dict:
+    caller = current_user_id()
+    request_id = args["request_id"].strip().upper()
+    # The offer must point at a real, still-open load. Marketplace search
+    # reads `shipments` (SHP- ids) while chat-created loads live in
+    # `requests` (REQ- ids); shipment_requests.request_id has no FK, so an
+    # offer may target either, but never a non-existent id.
+    request = None
+    if hasattr(store, "get_request"):
+        request = store.get_request(request_id)
+    if request is None and hasattr(store, "get_shipment"):
+        request = store.get_shipment(request_id)
+    if request is None:
+        raise ValueError("request not found")
+    if str(request.get("status") or "").lower() != "pending":
+        raise ValueError("this request is no longer open for offers")
+    trip_id = (args.get("trip_id") or "").strip().upper() or None
+    if trip_id and hasattr(store, "get_trip"):
+        trip = store.get_trip(trip_id)
+        if trip is None:
+            raise ValueError("trip not found")
+        if trip.get("transporter_user_id") not in (None, caller):
+            raise ValueError("trip does not belong to you")
     payload = {
-        "request_id": args["request_id"].strip().upper(),
-        "transporter_user_id": current_user_id(),
-        "trip_id": (args.get("trip_id") or "").strip().upper() or None,
+        "request_id": request_id,
+        "transporter_user_id": caller,
+        "trip_id": trip_id,
         "price_inr": args.get("price_inr"),
     }
     row = store.create_transporter_offer(payload)
@@ -153,7 +177,28 @@ class AcceptOfferArgs(BaseModel):
 
 
 def _accept_offer(store, args: dict) -> dict:
-    row = store.accept_offer(args["offer_id"].strip().upper())
+    # Ownership is enforced here, in the tool layer, so no caller (chat,
+    # voice, direct API) can accept an offer on someone else's request.
+    offer_id = args["offer_id"].strip().upper()
+    offer = store.get_offer(offer_id) if hasattr(store, "get_offer") else None
+    if offer is None:
+        raise ValueError("offer not found")
+    request = None
+    if offer.get("request_id"):
+        if hasattr(store, "get_request"):
+            request = store.get_request(offer["request_id"])
+        if request is None and hasattr(store, "get_shipment"):
+            request = store.get_shipment(offer["request_id"])
+    caller = current_user_id()
+    # Either party to the offer may accept it: the shipper accepting a
+    # quote, or the transporter committing to their own offer. A third
+    # party (any other authenticated user) is rejected.
+    if request is None or caller not in (
+        request.get("shipper_user_id"),
+        offer.get("transporter_user_id"),
+    ):
+        raise ValueError("you can only accept offers you are part of")
+    row = store.accept_offer(offer_id)
     return {"offer_id": row["id"], "status": row["status"], "row": row}
 
 
@@ -162,7 +207,13 @@ class ConfirmRequestArgs(BaseModel):
 
 
 def _confirm_request(store, args: dict) -> dict:
-    row = store.confirm_request(args["request_id"].strip().upper())
+    request_id = args["request_id"].strip().upper()
+    request = store.get_request(request_id) if hasattr(store, "get_request") else None
+    if request is None:
+        raise ValueError("request not found")
+    if request.get("shipper_user_id") != current_user_id():
+        raise ValueError("you can only confirm your own requests")
+    row = store.confirm_request(request_id)
     return {"request_id": row["id"], "status": row["status"], "row": row}
 
 

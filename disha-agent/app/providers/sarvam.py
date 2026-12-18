@@ -49,25 +49,20 @@ def sarvam_speaker_for_language(language: str | None) -> str | None:
 
 def _ssml_for_hindi(text: str) -> str:
     """Wrap Hindi text in SSML with natural pauses for better pronunciation.
-    Adds breaks after sentence endings and commas for more natural flow."""
+
+    The text is XML-escaped first (raw user/backend text must never inject
+    SSML), and breaks are inserted only after sentence punctuation that is
+    followed by whitespace, so decimals like "8.5 tonnes" are never split
+    into "8.<break/>5"."""
     if not text:
         return text
-    # Wrap in speak tag
-    result = f"<speak>{text}</speak>"
-    # Add pauses after sentence endings (। is Hindi full stop, . is English period)
-    result = result.replace("। ", "।<break time='0.8s'/> ")
-    result = result.replace("।", "।<break time='0.8s'/>")
-    result = result.replace(". ", ".<break time='0.6s'/> ")
-    result = result.replace(".", ".<break time='0.6s'/>")
-    # Add pauses after commas
-    result = result.replace(", ", ",<break time='0.3s'/> ")
-    result = result.replace(",", ",<break time='0.3s'/>")
-    # Add pauses after question marks and exclamation marks
-    result = result.replace("? ", "?<break time='0.6s'/> ")
-    result = result.replace("?", "?<break time='0.6s'/>")
-    result = result.replace("! ", "!<break time='0.6s'/> ")
-    result = result.replace("!", "!<break time='0.6s'/>")
-    return result
+    import re
+    from xml.sax.saxutils import escape
+
+    escaped = escape(text)
+    escaped = re.sub(r"([।.!?])(\s+)", r"\1<break time='0.6s'/>\2", escaped)
+    escaped = re.sub(r",(\s+)", r",<break time='0.3s'/>\1", escaped)
+    return f"<speak>{escaped}</speak>"
 
 _AUDIO_MIME_TYPES = {
     ".wav": "audio/wav",

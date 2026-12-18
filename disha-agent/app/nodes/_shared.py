@@ -240,9 +240,13 @@ def apply_profile_defaults(intent: dict, profile: dict | None) -> dict:
             "origin": "origin", "destination": "destination", "goods": "goods",
             "weight_tonnes": "weight_tonnes", "vehicle_type": "vehicle_type",
         }
-        intent.pop("clarification", None)
         missing = intent.get("missing_fields") or []
         intent["missing_fields"] = [m for m in missing if key_map.get(m) not in filled]
+        # Only drop the clarification when nothing is missing anymore.
+        # Popping it whenever ANY field was filled staged blank
+        # destinations for approval.
+        if not intent["missing_fields"]:
+            intent.pop("clarification", None)
     return filled
 
 

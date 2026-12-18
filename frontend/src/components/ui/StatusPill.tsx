@@ -33,7 +33,14 @@ export interface StatusPillProps {
 
 /** Unified status badge — icon + text, never color-only. */
 export function StatusPill({ status, loading, className }: StatusPillProps) {
-  const cfg = STATUS_CONFIG[status as StatusKind] ?? STATUS_CONFIG.pending;
+  const known = STATUS_CONFIG[status as StatusKind];
+  // Unknown statuses keep their real label (humanized) instead of
+  // silently displaying "Pending" for delivered/open/in_transit etc.
+  const cfg = known ?? {
+    icon: Clock,
+    label: String(status || "unknown").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+    className: "text-slate-300 bg-slate-500/10 border-slate-500/30",
+  };
   const Icon = cfg.icon;
   return (
     <span

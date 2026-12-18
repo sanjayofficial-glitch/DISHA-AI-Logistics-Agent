@@ -42,7 +42,8 @@ class OkProvider(BaseProvider):
 
 
 class PlainProvider(BaseProvider):
-    """No `complete_structured` — must be skipped by structured waterfall."""
+    """No native `complete_structured` override; the BaseProvider default
+    parses JSON from complete() output."""
 
     name = "plain"
 
@@ -103,15 +104,18 @@ def test_waterfall_all_fail_falls_to_demo(monkeypatch):
     assert result.text
 
 
-def test_structured_waterfall_skips_providers_without_structured(monkeypatch):
+def test_structured_waterfall_uses_base_json_parse_without_native_structured(monkeypatch):
+    # Every BaseProvider now supports structured extraction via JSON parsed
+    # from complete(); a plain provider returning "{}" is used directly
+    # instead of being skipped down to demo.
     monkeypatch.setattr(
         providers_mod, "_provider_chain",
         lambda: [PlainProvider()],
     )
     result = complete_structured_with_waterfall("s", "u", {})
-    assert result.llm_provider == "demo"
-    assert result.demo_mode is True
-    assert isinstance(result.data, dict)
+    assert result.llm_provider == "plain"
+    assert result.demo_mode is False
+    assert result.data == {}
 
 
 def test_structured_waterfall_uses_first_structured_success(monkeypatch):

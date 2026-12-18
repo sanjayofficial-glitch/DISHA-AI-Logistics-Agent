@@ -204,18 +204,33 @@ def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", t.strip().lower())
 
 
+def _contains_word_phrase(text: str, phrases) -> bool:
+    """Word-boundary phrase match. Substring matching made "booking"
+    contain "ok" (false confirm) and "another" contain "no" (false
+    cancel): a spoken confirmation must be a whole word/phrase."""
+    tokens = set(re.findall(r"[a-z']+", text))
+    padded = f" {text} "
+    for phrase in phrases:
+        if " " in phrase:
+            if f" {phrase} " in padded:
+                return True
+        elif phrase in tokens:
+            return True
+    return False
+
+
 def _is_yes(text: str, language: Language = "en") -> bool:
     t = _norm(text)
     if language == "od":
-        return any(w in t for w in YES_WORDS_ODIA)
-    return any(w in t for w in YES_WORDS)
+        return _contains_word_phrase(t, YES_WORDS_ODIA)
+    return _contains_word_phrase(t, YES_WORDS)
 
 
 def _is_no(text: str, language: Language = "en") -> bool:
     t = _norm(text)
     if language == "od":
-        return any(w in t for w in NO_WORDS_ODIA)
-    return any(w in t for w in NO_WORDS)
+        return _contains_word_phrase(t, NO_WORDS_ODIA)
+    return _contains_word_phrase(t, NO_WORDS)
 
 
 # ---------------------------------------------------------------------------
@@ -354,17 +369,27 @@ def _llm_json_extract(text: str, role: Role, language: Language) -> dict[str, An
         return None
 
 
-def extract_slots(text: str, role: Role, focus: str | None = None, language: Language = "en") -> dict[str, Any]:
+def extract_slots(text: str, role: Role, focus: str | None = None, language: Language = "en", _session=None) -> dict[str, Any]:
     """Merge LLM extraction over the deterministic baseline. LLM wins for
-    free-text fields; both are normalized afterwards."""
+    free-text fields; both are normalized afterwards. When a session is
+    passed, stamps which path actually extracted (honest provider label)."""
     merged = dict(_regex_extract(text, focus, language))
     llm = _llm_json_extract(text, role, language)
+    _string_fields = {"origin", "destination", "goods", "vehicle_type", "pickup_date"}
     if llm:
+        if _session is not None:
+            _session._extract_via = "llm"
         for k, v in llm.items():
             if k in merged and isinstance(v, (int, float)) and isinstance(merged[k], (int, float)):
                 merged[k] = v
+            elif k in _string_fields and v:
+                # A correct LLM city beats a wrong regex city; previously
+                # string fields never overrode the regex baseline.
+                merged[k] = v
             elif k not in merged:
                 merged[k] = v
+    elif _session is not None:
+        _session._extract_via = "demo" if get_provider().name == "demo" else "regex"
     if "weight_tonnes" in merged:
         try:
             merged["weight_tonnes"] = float(merged["weight_tonnes"])
@@ -416,9 +441,17 @@ def _parse_load_index(text: str) -> int | None:
 # ---------------------------------------------------------------------------
 
 class VoiceSession:
-    def __init__(self, session_id: str, user_id: str, role: Role, mode: Mode, language: Language = "en"):
+    def __init__(self, session_id: str, user_id: str, role: Role, mode: Mode, language: Language = "en", token: str | None = None):
         self.id = session_id
         self.user_id = user_id
+        # Caller's JWT (memory only, refreshed every turn by the endpoint)
+        # so guided commits work in Supabase mode instead of failing
+        # tokenless with a 500.
+        self.token = token
+        self._field_attempts: dict[str, int] = {}
+        self._confirm_attempts = 0
+        self._extract_via: str | None = None
+        self.last_seen = time.monotonic()
         self.role = role
         self.mode = mode
         self.language = language
@@ -529,6 +562,7 @@ class VoiceSession:
 
     # -- turn handling ----------------------------------------------------
     def advance(self, transcript: str, confirm: bool = False) -> dict[str, Any]:
+        self.last_seen = time.monotonic()
         provider_name = get_provider().name
 
         # --- offer sub-flow (trucker, after a search) --------------------
@@ -578,7 +612,7 @@ class VoiceSession:
 
         if self.role == "trucker" and self.phase == "offer":
             if self.offer_price is None:
-                extracted = extract_slots(transcript, self.role, focus=None, language=self.language)
+                extracted = extract_slots(transcript, self.role, focus=None, language=self.language, _session=self)
                 price = extracted.get("budget_inr")
                 if price is None and transcript.strip():
                     # allow a bare number to be the price
@@ -595,10 +629,23 @@ class VoiceSession:
                 self.last_ask = ask
                 self.summary = ask
                 return {**self.response(provider_name), "ask": ask, "summary": ask}
-            # price is set -> awaiting confirmation
-            if confirm or _is_yes(transcript, self.language):
+            # price is set -> awaiting confirmation (negation checked first:
+            # "no, don't send, ok?" must cancel, not commit)
+            if confirm:
                 return self.commit_offer(provider_name)
             if _is_no(transcript, self.language):
+                self.offer_price = None
+                self._confirm_attempts = 0
+                self.phase = "search"
+                self.status = "done"
+                ask = self.offer_prompt()
+                self.last_ask = ask
+                return {**self.response(provider_name), "ask": ask}
+            if _is_yes(transcript, self.language):
+                return self.commit_offer(provider_name)
+            self._confirm_attempts += 1
+            if self._confirm_attempts >= 3:
+                self._confirm_attempts = 0
                 self.offer_price = None
                 self.phase = "search"
                 self.status = "done"
@@ -618,9 +665,38 @@ class VoiceSession:
             return self.response(provider_name)
 
         if self.status == "confirming":
-            if confirm or _is_yes(transcript, self.language):
+            _toks = set(re.findall(r"[a-z']+", _norm(transcript)))
+            # Slot correction ("change destination to Patna") edits that one
+            # field and re-asks; it must not wipe the whole draft.
+            if transcript.strip() and (_toks & {"change", "badlo", "correct", "sudharo", "update", "nahi"}):
+                _edited = extract_slots(transcript, self.role, focus=None, language=self.language, _session=self)
+                _updated = False
+                for _k, _v in _edited.items():
+                    if _k in self.required or _k in self.optional:
+                        self.draft[_k] = _v
+                        _updated = True
+                if _updated:
+                    self._confirm_attempts = 0
+                    ask = self.confirm_prompt()
+                    self.summary = ask
+                    return {**self.response(provider_name), "ask": ask, "summary": ask}
+            if confirm:
                 return self.commit(provider_name)
             if _is_no(transcript, self.language):
+                self.draft = {}
+                self._confirm_attempts = 0
+                self.status = "collecting"
+                ask = (
+                    "Theek hai, shuru se karte hain. " + self.first_ask()
+                    if self.language == "hi"
+                    else "Okay, let's start over. " + self.first_ask()
+                )
+                return {**self.response(provider_name), "ask": ask}
+            if _is_yes(transcript, self.language):
+                return self.commit(provider_name)
+            self._confirm_attempts += 1
+            if self._confirm_attempts >= 3:
+                self._confirm_attempts = 0
                 self.draft = {}
                 self.status = "collecting"
                 ask = (
@@ -639,10 +715,27 @@ class VoiceSession:
             }
 
         # collecting
-        extracted = extract_slots(transcript, self.role, focus=self.last_field, language=self.language)
+        _asked_field = self.last_field
+        extracted = extract_slots(transcript, self.role, focus=self.last_field, language=self.language, _session=self)
         for k, v in extracted.items():
             if k in self.required or k in self.optional:
                 self.draft[k] = v
+                self._field_attempts.pop(k, None)
+
+        # Attempt cap: an unrecognized answer (unknown city) must not loop
+        # the same question forever. Bail out to typed input after 3 misses.
+        if not extracted and _asked_field:
+            self._field_attempts[_asked_field] = self._field_attempts.get(_asked_field, 0) + 1
+            if self._field_attempts[_asked_field] >= 3:
+                self._field_attempts[_asked_field] = 0
+                _label = SLOT_LABELS.get(_asked_field, _asked_field)
+                ask = (
+                    f"Samajh nahi payi. {_label} likh kar bhej dijiye, ya dobara dheere boliye."
+                    if self.language == "hi"
+                    else f"I could not understand that. Please type the {_label}, or say it again slowly."
+                )
+                self.last_ask = ask
+                return {**self.response(provider_name), "ask": ask}
 
         missing = self.missing()
         if not missing:
@@ -664,7 +757,7 @@ class VoiceSession:
 
     def commit(self, provider_name: str) -> dict[str, Any]:
         f = self.filled()
-        store = get_store()
+        store = get_store(self.token)
         events = events_mod.EventStore()
         if self.role == "shipper":
             payload = {
@@ -707,7 +800,7 @@ class VoiceSession:
 
     def commit_offer(self, provider_name: str) -> dict[str, Any]:
         target = self.offer_target or {}
-        store = get_store()
+        store = get_store(self.token)
         events = events_mod.EventStore()
         row = store.create_transporter_offer({
             "request_id": target.get("id") or target.get("request_id"),
@@ -739,6 +832,10 @@ class VoiceSession:
         return f"Done. I found {count} load{'s' if count != 1 else ''} on your route. Say restart to search again."
 
     def response(self, provider_name: str) -> dict[str, Any]:
+        # Honest stamp: when extraction fell back to the deterministic
+        # regex (or demo), say so instead of claiming the configured LLM.
+        if getattr(self, "_extract_via", None) in ("regex", "demo"):
+            provider_name = self._extract_via
         resp: dict[str, Any] = {
             "session_id": self.id,
             "role": self.role,
@@ -774,10 +871,10 @@ class VoiceSessionStore:
         self.ttl = ttl_seconds
         self.max = max_sessions
 
-    def new(self, user_id: str, role: Role, mode: Mode, language: Language = "en") -> VoiceSession:
+    def new(self, user_id: str, role: Role, mode: Mode, language: Language = "en", token: str | None = None) -> VoiceSession:
         self._expire()
         sid = f"vsi-{uuid.uuid4().hex[:12]}"
-        session = VoiceSession(sid, user_id, role, mode, language)
+        session = VoiceSession(sid, user_id, role, mode, language, token=token)
         self._sessions[sid] = session
         if len(self._sessions) > self.max:
             oldest = min(self._sessions, key=lambda k: self._sessions[k].created_at)
@@ -793,6 +890,7 @@ class VoiceSessionStore:
             return None
         if user_id is not None and session.user_id != user_id:
             return None
+        session.last_seen = time.monotonic()
         return session
 
     def drop(self, session_id: str) -> None:
@@ -800,7 +898,9 @@ class VoiceSessionStore:
 
     def _expire(self) -> None:
         now = time.monotonic()
-        stale = [k for k, s in self._sessions.items() if now - s.created_at > self.ttl]
+        # Sliding expiry from last activity, not creation: an active guided
+        # conversation must not die at 30 minutes from its start.
+        stale = [k for k, s in self._sessions.items() if now - getattr(s, "last_seen", s.created_at) > self.ttl]
         for k in stale:
             self._sessions.pop(k, None)
 
@@ -850,14 +950,19 @@ def _stt_text_from_json(data: Any) -> str:
     return ""
 
 
-def transcribe_audio(audio_bytes: bytes, filename: str = "audio.webm") -> tuple[str, str]:
+def transcribe_audio(audio_bytes: bytes, filename: str = "audio.webm", language: str = "en") -> tuple[str, str]:
     """STT waterfall via configurable provider chain.
 
     Returns (text, stt_provider). Raises `SttUnavailable` when no provider
     can transcribe — the client should send a transcript instead.
-    """
-    language = getattr(settings, "default_language", None) or "en"
-    return transcribe_with_waterfall(audio_bytes, filename, language)
+
+    The caller's language is threaded through (the previous code read a
+    non-existent settings.default_language, forcing English STT for Hindi
+    and Odia speakers)."""
+    lang = str(language or "en").strip().lower().split("-")[0].split("_")[0]
+    if lang not in ("en", "hi", "od"):
+        lang = "en"
+    return transcribe_with_waterfall(audio_bytes, filename, lang)
 
 
 # ---------------------------------------------------------------------------
@@ -869,14 +974,15 @@ _NUM_WORDS: dict[str, int] = {
     "saat": 7, "aath": 8, "nau": 9, "das": 10,
     "gyaarah": 11, "barah": 12, "terah": 13, "chaudah": 14, "pandrah": 15,
     "solah": 16, "satrah": 17, "atharah": 18, "unnees": 19, "bees": 20,
-    "tis": 30, "chalis": 40, "pachas": 50, "saath": 60, "sattar": 70,
+    "tis": 30, "chalis": 40, "pachas": 50, "pachaas": 50, "pachhas": 50,
+    "saath": 60, "sattar": 70,
     "assi": 80, "nabbe": 90,
     # Odia number words
     "eka": 1, "dui": 2, "tini": 3, "chaari": 4, "pansa": 5,
     "chaha": 6, "sata": 7, "aatha": 8, "naua": 9, "dasha": 10,
 }
 
-_MULTIPLIERS: dict[str, int] = {"sau": 100, "hazaar": 1000, "lakh": 100000}
+_MULTIPLIERS: dict[str, int] = {"sau": 100, "hazaar": 1000, "hazar": 1000, "lakh": 100000, "laakh": 100000}
 
 _TRUCK_UNIT_ALIASES: dict[str, str] = {
     "chakka": "wheeler",
@@ -1190,6 +1296,25 @@ def _voice_payload_from_dict(data: dict, role_hint: str | None, language: str = 
     return _dedupe_cities(payload)
 
 
+def _apply_direction_words(payload: VoiceIntentPayload, text: str) -> VoiceIntentPayload:
+    """Assign a lone extracted city to the slot the user actually pointed
+    at. Extractors default a single city to origin, so a follow-up answer
+    like "to Ranchi" (answering the destination question) landed in the
+    origin slot and the draft merge could never complete the route."""
+    low = str(text or "").lower()
+    toks = set(re.findall(r"[a-z']+", low))
+    says_dest = bool(toks & {"to", "tak", "ko"}) or "ke liye" in low
+    says_orig = bool(toks & {"from", "se"}) or "pickup" in low or "loading" in low
+    if payload.origin and not payload.destination and says_dest and not says_orig:
+        payload.destination = payload.origin
+        payload.origin = None
+    elif payload.destination and not payload.origin and says_orig and not says_dest:
+        payload.origin = payload.destination
+        payload.destination = None
+    payload.missing_fields = _required_fields(payload)
+    return payload
+
+
 def extract_voice_intent(text: str, role_hint: str | None = None, language: str = "en") -> tuple[VoiceIntentPayload, str]:
     """Strict structured intent extraction with waterfall fallback.
 
@@ -1217,13 +1342,13 @@ def extract_voice_intent(text: str, role_hint: str | None = None, language: str 
             if isinstance(result.data, dict):
                 try:
                     payload = _voice_payload_from_dict(result.data, role_hint, language=language)
-                    return payload, result.llm_provider
+                    return _apply_direction_words(payload, text), result.llm_provider
                 except Exception:
                     pass
         except Exception:
             pass
     plan = DemoProvider().plan(text)
-    return _voice_payload_from_plan(plan, role_hint, language=language), "demo"
+    return _apply_direction_words(_voice_payload_from_plan(plan, role_hint, language=language), text), "demo"
 
 
 # ---------------------------------------------------------------------------
@@ -1304,19 +1429,164 @@ def _invoke_graph(initial_state: dict, thread_id: str) -> dict:
 # TTS
 # ---------------------------------------------------------------------------
 
+_ONES = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+    "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+    "sixteen", "seventeen", "eighteen", "nineteen",
+]
+_TENS = {20: "twenty", 30: "thirty", 40: "forty", 50: "fifty", 60: "sixty", 70: "seventy", 80: "eighty", 90: "ninety"}
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+           "August", "September", "October", "November", "December"]
+
+
+def _int_words(n: int) -> str:
+    """Indian-system number words: 25000 -> 'twenty-five thousand'."""
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        tens = (n // 10) * 10
+        return _TENS[tens] + (f"-{_ONES[n % 10]}" if n % 10 else "")
+    if n < 1000:
+        rest = n % 100
+        return _ONES[n // 100] + " hundred" + (f" {_int_words(rest)}" if rest else "")
+    if n < 100000:
+        rest = n % 1000
+        return _int_words(n // 1000) + " thousand" + (f" {_int_words(rest)}" if rest else "")
+    if n < 10000000:
+        rest = n % 100000
+        return _int_words(n // 100000) + " lakh" + (f" {_int_words(rest)}" if rest else "")
+    rest = n % 10000000
+    return _int_words(n // 10000000) + " crore" + (f" {_int_words(rest)}" if rest else "")
+
+
+def _num_token_words(token: str) -> str:
+    cleaned = token.replace(",", "")
+    if "." in cleaned:
+        whole, frac = cleaned.split(".", 1)
+        try:
+            whole_words = _int_words(int(whole))
+        except ValueError:
+            return token
+        frac_words = " ".join(_ONES[int(d)] for d in frac if d.isdigit())
+        return f"{whole_words} point {frac_words}".strip()
+    try:
+        n = int(cleaned)
+    except ValueError:
+        return token
+    if len(cleaned.lstrip("-")) > 12:
+        return " ".join(_ONES[int(d)] for d in cleaned if d.isdigit())
+    if n < 0:
+        return f"minus {_int_words(-n)}"
+    return _int_words(n)
+
+
+def speakable_text(text: str) -> str:
+    """Convert display text into human-spoken text for TTS.
+
+    Reading raw UI text aloud is what makes a voice sound robotic: rupee
+    signs, arrows, ISO dates and ids like REQ-HIST1 get spelled out letter
+    by letter. This normalizer expands currency, dates and numbers into
+    words and replaces ids with a spoken reference. Screen text is never
+    modified; this runs only on the synthesis path."""
+    if not text:
+        return text
+    t = str(text)
+    t = re.sub(r"https?://\S+", "", t)
+    t = t.replace("₹", " rupees ").replace("Rs.", "rupees").replace("Rs", "rupees")
+    t = t.replace("→", " to ").replace("->", " to ")
+    t = re.sub(r"\b[A-Z]{2,}-[A-Z0-9]{3,}\b", "your reference", t)
+    t = re.sub(
+        r"\b(\d{4})-(\d{2})-(\d{2})\b",
+        lambda m: f"{int(m.group(2))} {_MONTHS[int(m.group(2)) - 1]} {_int_words(int(m.group(1)))}"
+        if 1 <= int(m.group(2)) <= 12 else m.group(0),
+        t,
+    )
+    t = re.sub(r"-?\d[\d,]*(?:\.\d+)?", lambda m: _num_token_words(m.group(0)), t)
+    for _ch in "*_`#>~":
+        t = t.replace(_ch, "")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def spoken_summary(reply: str, status: str | None = None, pending_action: dict | None = None,
+                   candidates: list | None = None, language: str = "en") -> str:
+    """Short human spoken confirmation for a turn.
+
+    The screen shows the full reply; the voice speaks one brief sentence,
+    like a person confirming, with numbers already in words."""
+    hi = str(language or "en").lower().startswith("hi")
+    if pending_action and pending_action.get("summary"):
+        base = speakable_text(str(pending_action["summary"]))
+        if hi:
+            return f"Taiyaar hai. {base}. Haan boliye confirm karne ke liye, ya nahi boliye cancel ke liye."
+        return f"Ready. {base}. Say yes to confirm, or no to cancel."
+    if candidates:
+        n = len(candidates)
+        if hi:
+            return f"Mujhe {n} matching load mile. Sabse achha wala screen par dikh raha hai."
+        return f"I found {n} matching result{'s' if n != 1 else ''}. The best match is on your screen."
+    text = str(reply or "").strip()
+    if not text:
+        return ""
+    parts = re.split(r"(?<=[.!?।])\s+", text)
+    short = " ".join(parts[:2]).strip()
+    if len(short) > 240:
+        short = short[:240].rsplit(" ", 1)[0]
+    return speakable_text(short)
+
+
 def synthesize_speech(text: str, language: str = "en") -> dict:
     """Optional TTS via configurable provider chain with browser fallback.
 
     Returns {"tts_provider": ..., "text": ...}; when audio is available it
     also includes "audio_b64". Never blocks on network — any failure falls
-    back to returning text for `window.speechSynthesis`.
-    """
-    return synthesize_with_waterfall(text, language)
+    back to returning text for `window.speechSynthesis`."""
+    return synthesize_with_waterfall(speakable_text(text), language)
 
 
 # ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
+
+# Stateful multi-turn drafts for voice commands. The pipeline used to be
+# stateless: a missing-field reply discarded everything, so the next
+# utterance (answering only the missing field) started from zero.
+_VOICE_DRAFTS: dict[str, tuple[dict, float]] = {}
+_VOICE_DRAFT_TTL_S = 1800.0
+
+
+def _draft_get(key: str) -> dict | None:
+    item = _VOICE_DRAFTS.get(key)
+    if item is None:
+        return None
+    payload, ts = item
+    if time.monotonic() - ts > _VOICE_DRAFT_TTL_S:
+        _VOICE_DRAFTS.pop(key, None)
+        return None
+    return payload
+
+
+def _draft_put(key: str, payload: dict) -> None:
+    _VOICE_DRAFTS[key] = (dict(payload), time.monotonic())
+
+
+def _draft_clear(key: str) -> None:
+    _VOICE_DRAFTS.pop(key, None)
+
+
+def _assert_thread_owner(thread_id: str, user_id: str) -> None:
+    """Reject a client-supplied thread_id owned by another user (same
+    ownership rule as service.chat) before any graph state is read."""
+    try:
+        from .graph import create_graph
+
+        graph = create_graph()
+        state = graph.get_state({"configurable": {"thread_id": thread_id}})
+        owner = (state.values or {}).get("user_id") if state else None
+    except Exception:
+        return
+    if owner and owner != user_id:
+        raise VoiceCommandError("this conversation belongs to another user")
+
 
 def process_voice_command(
     *,
@@ -1338,7 +1608,7 @@ def process_voice_command(
     response is stamped with the exact provider chain that executed.
     """
     if audio_bytes:
-        transcript, stt_provider = transcribe_audio(audio_bytes, audio_filename or "audio.webm")
+        transcript, stt_provider = transcribe_audio(audio_bytes, audio_filename or "audio.webm", language=language)
     elif transcript:
         stt_provider = stt_provider or "browser_speech"
     else:
@@ -1352,6 +1622,22 @@ def process_voice_command(
     payload, llm_provider = extract_voice_intent(normalized, role_hint=role, language=language)
     demo_mode = llm_provider == "demo"
     effective_role = payload.role if payload.role != "unknown" else (role or "unknown")
+
+    # Merge the previous turn's draft (same user + thread): fields the user
+    # already gave are kept, the new utterance only fills gaps.
+    _draft_key = f"{user_id}:{thread_id}" if thread_id else None
+    if _draft_key:
+        _stored = _draft_get(_draft_key)
+        if _stored:
+            for _f in ("origin", "destination", "material", "weight_tons",
+                       "truck_type", "offered_rate_inr", "request_id"):
+                if getattr(payload, _f, None) is None and _stored.get(_f) is not None:
+                    setattr(payload, _f, _stored[_f])
+            if payload.action == "check_status" and _stored.get("action") not in (None, "check_status"):
+                payload.action = _stored["action"]
+            if effective_role == "unknown" and _stored.get("role") in ("shipper", "trucker"):
+                effective_role = _stored["role"]
+                payload.role = effective_role
 
     # Personal coordinator defaults: the onboarding profile fills unstated
     # fields (home base, usual cargo, payload) and the assumption is always
@@ -1390,10 +1676,16 @@ def process_voice_command(
     missing = _required_fields(payload)
     if missing:
         question = _FOLLOW_UP_QUESTIONS.get(missing[0], "Please provide the missing details.")
+        if _draft_key:
+            _draft_put(_draft_key, {**payload.model_dump(), "role": effective_role})
         return respond("needs_input", question + assumption_note, missing_fields=missing,
                        auto_filled=auto_filled or None)
+    if _draft_key:
+        _draft_clear(_draft_key)
 
     tid = thread_id or f"thr-{uuid.uuid4().hex[:12]}"
+    if thread_id:
+        _assert_thread_owner(tid, user_id)
     set_request_context(user_id, token)
     try:
         if payload.action == "check_status":
@@ -1441,6 +1733,14 @@ def process_voice_command(
             search_mode=result.get("search_mode"),
             auto_filled=result.get("auto_filled") or auto_filled or None,
         )
+        # Speak a short human confirmation, not the full screen reply.
+        response["spoken"] = spoken_summary(
+            reply,
+            status=result.get("status"),
+            pending_action=result.get("pending_action"),
+            candidates=result.get("candidates") or [],
+            language=language,
+        ) or response["spoken"]
         spoken = synthesize_speech(response["spoken"], language=language)
         response["spoken"] = spoken.get("text") or response["spoken"]
         response["tts_provider"] = spoken["tts_provider"]

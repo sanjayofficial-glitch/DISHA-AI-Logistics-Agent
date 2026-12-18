@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { chat, approve, myOffers, truckerShipments, Shipment, Offer, ApiError, OnboardingProfile } from "../lib/api";
+import { chat, approve, reject, myOffers, truckerShipments, Shipment, Offer, ApiError, OnboardingProfile, PendingAction } from "../lib/api";
 import { DemoBadge } from "./DemoBadge";
 import { GlassCard } from "./ui/GlassCard";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusPill } from "./ui/StatusPill";
+import { ApprovalCard } from "./ui/ApprovalCard";
 import { Loader2, Send, Truck } from "lucide-react";
 
 /** Pre-filter the load board with the saved profile: corridor cities and
@@ -39,7 +40,10 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
   const [error, setError] = useState<string | null>(null);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [prices, setPrices] = useState<Record<string, string>>({});
-  const visibleShipments = filterForProfile(shipments, profile);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [pendingThreadId, setPendingThreadId] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const visibleShipments = showAll ? [...shipments].sort((a, b) => b.score - a.score) : filterForProfile(shipments, profile);
 
   const refresh = useCallback(async () => {
     try {
@@ -56,16 +60,25 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
   }, [refresh]);
 
   async function sendOffer(s: Shipment) {
+    if (busy) return;
+    const price = prices[s.id]?.trim();
+    if (price) {
+      const n = Number(price.replace(/,/g, ""));
+      if (!Number.isFinite(n) || n <= 0) {
+        setError("Offer price must be a number above zero (for example 38000).");
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
-      const price = prices[s.id]?.trim();
       const msg = `send offer for ${s.id}${price ? ` at ${price}` : ""}`;
       const { done } = await chat(msg);
       if (done.status === "approval_required" && done.pending_action) {
-        setStatusLine(`Approval required: ${done.pending_action.summary}`);
-        const res = await approve(done.thread_id);
-        setStatusLine(res.reply);
+        // Human approval gate: never auto-approve from the portal.
+        setStatusLine(`Approval required: ${done.pending_action.summary}. Nothing sent yet — click Approve to send.`);
+        setPendingAction(done.pending_action);
+        setPendingThreadId(done.thread_id);
       } else {
         setStatusLine(done.reply ?? "Offer sent.");
       }
@@ -78,17 +91,55 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
   }
 
   async function acceptOffer(o: Offer) {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
       const { done } = await chat(`accept offer ${o.id}`);
       if (done.status === "approval_required" && done.pending_action) {
-        const res = await approve(done.thread_id);
-        setStatusLine(res.reply);
+        setStatusLine(`Approval required: ${done.pending_action.summary}. Nothing written yet — click Approve to confirm.`);
+        setPendingAction(done.pending_action);
+        setPendingThreadId(done.thread_id);
+      } else {
+        setStatusLine(done.reply ?? "Done.");
       }
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "accept failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onApprovePending() {
+    if (!pendingThreadId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await approve(pendingThreadId);
+      setStatusLine(res.reply);
+      setPendingAction(null);
+      setPendingThreadId(null);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "approval failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRejectPending() {
+    if (!pendingThreadId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await reject(pendingThreadId);
+      setStatusLine(res.reply);
+      setPendingAction(null);
+      setPendingThreadId(null);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "rejection failed");
     } finally {
       setBusy(false);
     }
@@ -115,10 +166,18 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
             {profile.typical_capacity_tons != null && (
               <span className="chip border-slate-700 text-slate-400">{profile.typical_capacity_tons}T max</span>
             )}
-            {shipments.length > visibleShipments.length && (
+            {shipments.length > visibleShipments.length && !showAll && (
               <span className="text-[10px] text-slate-500">
-                {shipments.length - visibleShipments.length} load(s) hidden by your profile filters
+                {shipments.length - visibleShipments.length} load(s) hidden by your profile filters{" "}
+                <button onClick={() => setShowAll(true)} className="underline text-disha-400 hover:text-disha-300">
+                  Show all loads
+                </button>
               </span>
+            )}
+            {showAll && (
+              <button onClick={() => setShowAll(false)} className="underline text-disha-400 hover:text-disha-300 text-[10px]">
+                Showing all loads — back to profile filter
+              </button>
             )}
           </div>
         )}
@@ -126,6 +185,11 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
         {error && <div className="text-xs text-red-400 mb-3">{error}</div>}
         {statusLine && (
           <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2 mb-3">{statusLine}</div>
+        )}
+        {pendingAction && (
+          <div className="mb-3">
+            <ApprovalCard action={pendingAction} busy={busy} disabled={!pendingThreadId} onApprove={onApprovePending} onReject={onRejectPending} />
+          </div>
         )}
         <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1 scrollbar-hide">
           {visibleShipments.length === 0 && (
