@@ -197,84 +197,88 @@ def complete_structured_with_waterfall(
 # STT provider waterfall
 # ---------------------------------------------------------------------------
 
+_STT_PRIMARY_ALIASES = {
+    "gnani": {"gnani", "gnani_prisma", "gnani_stt", "prisma"},
+    "sarvam": {"sarvam", "sarvam_stt"},
+    "groq": {"groq", "groq_whisper", "whisper"},
+}
+
+
 def _stt_provider_chain() -> list:
     """Build the STT provider chain honoring settings.stt_primary_provider.
 
-    Default order (when no primary is set): Groq Whisper -> Gnani Prisma ->
-    Sarvam STT -> local faster-whisper.
+    Default order (when no primary is set): Gnani Prisma STT first (Indian
+    languages specialist, auto-detects Hinglish), then Groq Whisper, then
+    Sarvam STT. Providers without configured keys are excluded, so the
+    chain degrades gracefully to whichever keys exist. An explicit
+    STT_PRIMARY_PROVIDER (gnani_prisma / sarvam_stt / groq_whisper) wins.
     """
-    chain: list = []
-    primary_name = settings.stt_primary_provider
+    primary = str(settings.stt_primary_provider or "").strip().lower()
+    primary_kind = next((k for k, names in _STT_PRIMARY_ALIASES.items() if primary in names), None)
 
-    def _add_if_not_present(provider):
-        if provider is not None and all(p.name != provider.name for p in chain):
-            chain.append(provider)
-
-    # If a primary is set, add it first.
-    if primary_name == "sarvam_stt" and settings.sarvam_api_key:
-        try:
-            _add_if_not_present(SarvamSTTProvider())
-        except ProviderError:
-            pass
-
-    # Default chain order.
-    if settings.groq_api_key:
-        # GroqSTTProvider is defined in this module (below); groq.py holds
-        # only the LLM provider. (A wrong-module import here previously
-        # crashed chain construction whenever a Groq key was set.)
-        try:
-            _add_if_not_present(GroqSTTProvider())
-        except ProviderError:
-            pass
+    builders = {}
+    # GroqSTTProvider is defined in this module (below); groq.py holds only
+    # the LLM provider. (A wrong-module import here previously crashed
+    # chain construction whenever a Groq key was set.)
     if settings.gnani_api_key and settings.gnani_stt_url:
-        try:
-            _add_if_not_present(GnaniSTTProvider())
-        except ProviderError:
-            pass
-    if primary_name == "sarvam_stt" and settings.sarvam_api_key:
-        # Already added above as primary; skip here.
-        pass
-    elif settings.sarvam_api_key:
-        try:
-            _add_if_not_present(SarvamSTTProvider())
-        except ProviderError:
-            pass
+        builders["gnani"] = GnaniSTTProvider
+    if settings.groq_api_key:
+        builders["groq"] = GroqSTTProvider
+    if settings.sarvam_api_key:
+        builders["sarvam"] = SarvamSTTProvider
 
+    order = (["gnani", "groq", "sarvam"] if primary_kind is None
+             else [primary_kind] + [k for k in ("gnani", "groq", "sarvam") if k != primary_kind])
+    chain: list = []
+    for kind in order:
+        builder = builders.get(kind)
+        if builder is None:
+            continue
+        try:
+            provider = builder()
+        except ProviderError:
+            continue
+        if all(p.name != provider.name for p in chain):
+            chain.append(provider)
     return chain
+
+
+_TTS_PRIMARY_ALIASES = {
+    "sarvam": {"sarvam", "sarvam_tts"},
+    "gnani": {"gnani", "gnani_timbre", "gnani_tts"},
+}
 
 
 def _tts_provider_chain() -> list:
     """Build the TTS provider chain honoring settings.tts_primary_provider.
 
-    Default order (when no primary is set): Gnani Timbre -> Sarvam TTS.
-    Browser speechSynthesis is the terminal client-side fallback.
+    Default order (when no primary is set): Sarvam TTS first (human Indian
+    voices, e.g. Shivani for Hindi), then Gnani Timbre. Browser
+    speechSynthesis is the terminal client-side fallback. An explicit
+    TTS_PRIMARY_PROVIDER (sarvam_tts / gnani_timbre) wins.
     """
-    chain: list = []
-    primary_name = settings.tts_primary_provider
+    primary = str(settings.tts_primary_provider or "").strip().lower()
+    primary_kind = next((k for k, names in _TTS_PRIMARY_ALIASES.items() if primary in names), None)
 
-    def _add_if_not_present(provider):
-        if provider is not None and all(p.name != provider.name for p in chain):
-            chain.append(provider)
-
-    if primary_name == "sarvam_tts" and settings.sarvam_api_key:
-        try:
-            _add_if_not_present(SarvamTTSProvider())
-        except ProviderError:
-            pass
-
+    builders = {}
+    if settings.sarvam_api_key:
+        builders["sarvam"] = SarvamTTSProvider
     if settings.gnani_api_key and settings.gnani_tts_url:
-        try:
-            _add_if_not_present(GnaniTTSProvider())
-        except ProviderError:
-            pass
-    if primary_name == "sarvam_tts" and settings.sarvam_api_key:
-        pass
-    elif settings.sarvam_api_key:
-        try:
-            _add_if_not_present(SarvamTTSProvider())
-        except ProviderError:
-            pass
+        builders["gnani"] = GnaniTTSProvider
 
+    order = (["sarvam", "gnani"] if primary_kind is None
+             else [primary_kind] + [k for k in ("sarvam", "gnani") if k != primary_kind])
+    chain: list = []
+    for kind in order:
+        builder = builders.get(kind)
+        if builder is None:
+            continue
+        try:
+            provider = builder()
+        except ProviderError:
+            continue
+        if all(p.name != provider.name for p in chain):
+            chain.append(provider)
     return chain
 
 

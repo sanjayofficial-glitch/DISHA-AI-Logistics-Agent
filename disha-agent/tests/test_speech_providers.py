@@ -181,7 +181,27 @@ def test_stt_chain_order_with_all_keys(monkeypatch):
     monkeypatch.setattr(settings, "sarvam_api_key", "s")
     monkeypatch.setattr(settings, "stt_primary_provider", None)
     names = [p.name for p in providers_mod._stt_provider_chain()]
-    assert names == ["groq_whisper", "gnani_prisma", "sarvam_stt"]
+    # Default: Gnani STT first (Indian-language specialist).
+    assert names == ["gnani_prisma", "groq_whisper", "sarvam_stt"]
+
+    # Explicit primary (incl. short aliases) wins.
+    monkeypatch.setattr(settings, "stt_primary_provider", "sarvam")
+    names = [p.name for p in providers_mod._stt_provider_chain()]
+    assert names == ["sarvam_stt", "gnani_prisma", "groq_whisper"]
+
+
+def test_tts_chain_defaults_to_sarvam_first(monkeypatch):
+    monkeypatch.setattr(settings, "gnani_api_key", "n")
+    monkeypatch.setattr(settings, "gnani_tts_url", "https://api.vachana.ai/api/v1/tts/inference")
+    monkeypatch.setattr(settings, "sarvam_api_key", "s")
+    monkeypatch.setattr(settings, "tts_primary_provider", None)
+    names = [p.name for p in providers_mod._tts_provider_chain()]
+    # Default: Sarvam TTS first (human Indian voices).
+    assert names == ["sarvam_tts", "gnani_timbre"]
+
+    monkeypatch.setattr(settings, "tts_primary_provider", "gnani_timbre")
+    names = [p.name for p in providers_mod._tts_provider_chain()]
+    assert names == ["gnani_timbre", "sarvam_tts"]
 
 
 def test_tts_waterfall_gnani_failure_falls_to_sarvam(monkeypatch):
