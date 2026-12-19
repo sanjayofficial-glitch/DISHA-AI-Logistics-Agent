@@ -28,7 +28,7 @@ from .logging_config import configure_logging, get_logger
 from .memory.store import MemoryStore
 from .providers import get_provider, synthesize_with_waterfall
 from .service import service
-from .voice import SttUnavailable, VoiceCommandError, process_voice_command, sessions as voice_sessions, speakable_text
+from .voice import SttUnavailable, VoiceCommandError, process_voice_command, sessions as voice_sessions, speakable_text, spoken_summary
 
 configure_logging()
 logger = get_logger(__name__)
@@ -824,6 +824,14 @@ async def disha_chat(body: DishaChatBody, user_id: str = Depends(require_user),
         yield json.dumps({
             "ok": True,
             "message": reply,
+            "spoken_reply": result.get("spoken_reply") or spoken_summary(
+                reply,
+                status=result.get("status"),
+                pending_action=result.get("pending_action"),
+                candidates=result.get("candidates") or [],
+                language=str(body.lang or "en"),
+            ),
+            "status": result.get("status"),
             "clarification": result.get("clarification") or None,
             "loads": loads,
             "shipments": shipments,
