@@ -21,6 +21,12 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.auth import create_dev_token  # noqa: E402
 from app.config import settings  # noqa: E402
+
+# Safety: a developer's live .env (real Supabase URL/keys) must never leak
+# into the test run and touch production data. Force the SQLite demo store.
+settings.supabase_url = None
+settings.supabase_anon_key = None
+settings.supabase_jwt_secret = None
 from app.database import SQLiteStore  # noqa: E402
 from app.main import app  # noqa: E402
 from app.seed.cli import seed  # noqa: E402
