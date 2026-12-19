@@ -652,6 +652,7 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
     destination = state.get("normalized_destination") or intent.get("destination") or ""
 
     from ..database import get_store
+    from ..config import settings as _settings
 
     store = get_store(current_token_ctx())
 
@@ -689,13 +690,37 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
     if not rows:
         state["candidates"] = []
         state["status"] = "ok"
+        # No exact-route match: answer with the user's actual route and
+        # real nearby alternatives from inventory, instead of repeating
+        # one fixed sentence every time (which felt robotic and ignored
+        # what the user just said).
+        _alt_routes: list[str] = []
+        try:
+            if action == "find_truck":
+                _browse = _run_tool("search_trips", store, {"origin": "", "destination": ""})
+            elif _settings.supabase_url and _settings.supabase_anon_key:
+                _browse_rows = store.search_pending_requests("", "")
+                _browse = type("R", (), {"ok": True, "data": {"rows": _browse_rows}})()
+            else:
+                _browse = _run_tool("search_shipments", store, {"origin": "", "destination": ""})
+            if getattr(_browse, "ok", False):
+                for _r in (_browse.data or {}).get("rows", [])[:12]:
+                    _route = f"{_r.get('origin_city')} → {_r.get('destination_city')}"
+                    if _route not in _alt_routes and "None" not in _route:
+                        _alt_routes.append(_route)
+                    if len(_alt_routes) >= 3:
+                        break
+        except Exception:
+            _alt_routes = []
+        _route_txt = f"{origin} se {destination}" if origin and destination else (origin or destination or "us route")
+        _alt_en = (" Available right now: " + ", ".join(_alt_routes) + ". Want me to show those?") if _alt_routes else " Want me to show all available options?"
+        _alt_hi = (" Abhi ye routes available hain: " + ", ".join(_alt_routes) + ". Kya mai wo dikhau?") if _alt_routes else " Kya mai saare available options dikhau?"
         state["reply"] = bi(state,
-            f"I searched the marketplace but found no matching "
-            f"{'trips' if action == 'find_truck' else 'shipments'} "
-            f"for that route. Showing honest empty state.",
-            f"Maine marketplace me search kiya, lekin is route ke liye koi matching "
-            f"{'truck nahi mila' if action == 'find_truck' else 'load nahi mila'}. "
-            f"Route ya date badal karke phir try kijiye.")
+            f"I checked {_route_txt} — no matching {action.replace('_', ' ')} there right now."
+            + _alt_en,
+            f"Maine {_route_txt} check kiya — wahan abhi koi matching "
+            f"{'truck nahi mila' if action == 'find_truck' else 'load nahi mila'}."
+            + _alt_hi)
         _emit(thread_id, user_id, "ls05_matchmaker", "done", "0 candidates")
         return state
 

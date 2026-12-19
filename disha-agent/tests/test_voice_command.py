@@ -35,7 +35,9 @@ def test_voice_shipper_create_load_interrupt_then_execute(client):
     # Honesty stamps
     assert body["llm_provider"] == "demo"
     assert body["stt_provider"] == "browser_speech"
-    assert body["tts_provider"] == "browser_speech"
+    # Honest stamp: whichever TTS actually spoke (paid providers when
+    # keyed, free Edge neural voices otherwise, browser only as last resort).
+    assert body["tts_provider"] in ("browser_speech", "edge_tts", "sarvam_tts", "gnani_timbre")
     assert body["demo_mode"] is True
     assert body["raw_message"] == "mujhe kal 20 ton steel Rourkela se Ranchi bhejna hai"
 

@@ -171,6 +171,19 @@ def understand(state: DishaState) -> DishaState:
     message = state.get("message") or ""
     provider = current_provider()
 
+    # Greeting-only opener ("namaste", "hi DISHA"): answer as a greeting,
+    # never as a freight intake missing-field question.
+    if (state.get("intent") or {}).get("action") == "greeting":
+        state["status"] = "ok"
+        state["intent"] = {"action": "chat", "summary": "Greeting"}
+        state["reply"] = bi(state,
+            "Namaste! I'm DISHA, your LoadSaathi assistant. Do you need a truck, or are you looking for a load?",
+            "Namaste! Mai DISHA hu, aapki LoadSaathi assistant. Aapko truck chahiye, ya load dhundhna hai?")
+        state["provider"] = provider.name
+        state["llm_provider"] = provider.name
+        state["demo_mode"] = isinstance(provider, DemoProvider)
+        return state
+
     # Supervisor already detected an explicit cancel while a flow was open:
     # honor it deterministically instead of re-planning the word "cancel".
     if (state.get("intent") or {}).get("action") == "cancel":
@@ -283,6 +296,18 @@ def supervisor(state: DishaState) -> DishaState:
         "track", "chat",
     )
     lower = message.lower()
+    # Greeting-only opener: greet back like a person, ask one choice
+    # question, and stay in conversation. Without this, "namaste DISHA"
+    # was routed to freight intake and answered with "Loading kahan se hai?".
+    _greet_words = {w.strip(".,!?;:") for w in lower.replace("।", " ").split()}
+    _greeting_tokens = {"namaste", "namaskar", "hello", "hi", "hey", "नमस्ते", "नमस्कार", "हेलो", "हाय"}
+    _filler = {"disha", "दिशा", "ji", "please", "madam", "mam", "sir", "hai", "hoon", "hu", "हूँ", "है"}
+    if _greet_words & _greeting_tokens and (_greet_words - _greeting_tokens - _filler) <= {"disha"}:
+        state["supervisor_route"] = "general_chat"
+        state["intent"] = {"action": "greeting", "summary": "User greeted DISHA"}
+        state["pending_action"] = None
+        state["approval_required"] = False
+        return state
     # Short slot-filling answers ("Rourkela", "राउरकेला") contain no freight
     # verb, but when the previous turn is waiting on a route field they must
     # go back to intake, not general chat (which forgot the pending route

@@ -29,6 +29,21 @@ const SpeechRecognitionImpl =
   (window as unknown as Record<string, any>).SpeechRecognition ??
   (window as unknown as Record<string, any>).webkitSpeechRecognition;
 
+function transcriptTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+}
+
+/** True when a transcript is mostly DISHA's own last utterance (mic echo). */
+function isEchoOfLastSpoken(transcript: string, lastSpoken: string): boolean {
+  const t = transcriptTokens(transcript);
+  if (!lastSpoken || t.length < 3) return false;
+  const spoken = new Set(transcriptTokens(lastSpoken));
+  return t.filter((w) => spoken.has(w)).length / t.length >= 0.7;
+}
+
 export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void, opts?: { lang?: string }): VoiceApi {
   const [state, setState] = useState<VoiceState>("idle");
   const [muted, setMuted] = useState(() => localStorage.getItem("disha_muted") === "1");
@@ -43,6 +58,7 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
   // Every auto-restart timer is tracked so stop/unmount can cancel them:
   // untracked timers restarted the mic after the user pressed stop or left.
   const timersRef = useRef<number[]>([]);
+  const lastSpokenRef = useRef("");
   const clearRestartTimers = useCallback(() => {
     for (const t of timersRef.current) window.clearTimeout(t);
     timersRef.current = [];
@@ -82,13 +98,19 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
         if (r.isFinal) finalText += t;
         else interimText += t;
       }
-      if (interimText) {
+      if (interimText && !isEchoOfLastSpoken(interimText, lastSpokenRef.current)) {
         setInterim(interimText);
         onTranscriptRef.current(interimText, false);
       }
       if (finalText) {
         setInterim("");
         const final = finalText.trim();
+        // Echo guard: DISHA's own voice transcribed back must never be
+        // delivered as user speech (that loop made her answer herself).
+        if (final && isEchoOfLastSpoken(final, lastSpokenRef.current)) {
+          setState("idle");
+          return;
+        }
         if (final) onTranscriptRef.current(final, true);
         if (autoRestartRef.current) {
           // keep the hands-free loop alive: listen again after a short pause
@@ -172,6 +194,7 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
   const speak = useCallback(
     (text: string) => {
       if (muted || !text || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      lastSpokenRef.current = text;
       setState("speaking");
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
@@ -198,6 +221,7 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
   const speakAudio = useCallback(
     (audioB64: string | null | undefined, fallbackText?: string, format?: string | null) => {
       if (muted) return;
+      if (fallbackText) lastSpokenRef.current = fallbackText;
       const finish = () => {
         setState("idle");
         if (autoRestartRef.current) {
