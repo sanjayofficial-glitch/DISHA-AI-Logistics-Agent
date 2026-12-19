@@ -140,13 +140,24 @@ export function useVoice(onTranscript: (text: string, isFinal?: boolean) => void
 
   const startListening = useCallback(() => {
     setError(null);
+    clearRestartTimers();
+    // Barge-in safety: starting recognition while TTS audio is still
+    // playing makes Chrome abort the mic session ("aborted"). Stop any
+    // current speech first, then start listening cleanly.
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      /* noop */
+    }
+    audioRef.current?.pause();
+    audioRef.current = null;
     if (!recRef.current) return;
     try {
       recRef.current.start();
     } catch {
       /* already started */
     }
-  }, []);
+  }, [clearRestartTimers]);
 
   const stopListening = useCallback(() => {
     clearRestartTimers();
