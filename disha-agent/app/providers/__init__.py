@@ -29,6 +29,7 @@ from .gnani import GnaniProvider
 from .groq import GroqProvider
 from .ollama import OllamaProvider, is_ollama_available
 from .openrouter import OpenRouterProvider
+from .edge_tts_provider import EdgeTTSProvider
 from .sarvam import SarvamSTTProvider, SarvamTTSProvider, audio_mime_type
 
 __all__ = [
@@ -246,6 +247,7 @@ def _stt_provider_chain() -> list:
 _TTS_PRIMARY_ALIASES = {
     "sarvam": {"sarvam", "sarvam_tts"},
     "gnani": {"gnani", "gnani_timbre", "gnani_tts"},
+    "edge": {"edge", "edge_tts", "edge-tts"},
 }
 
 
@@ -253,9 +255,11 @@ def _tts_provider_chain() -> list:
     """Build the TTS provider chain honoring settings.tts_primary_provider.
 
     Default order (when no primary is set): Sarvam TTS first (human Indian
-    voices, e.g. Shivani for Hindi), then Gnani Timbre. Browser
-    speechSynthesis is the terminal client-side fallback. An explicit
-    TTS_PRIMARY_PROVIDER (sarvam_tts / gnani_timbre) wins.
+    voices, e.g. Shivani for Hindi), then Gnani Timbre, then free Edge
+    neural voices (hi-IN-SwaraNeural / en-IN-NeerjaNeural) so speech never
+    falls back to the robotic browser voice when any backend TTS works.
+    Browser speechSynthesis is the terminal client-side fallback. An
+    explicit TTS_PRIMARY_PROVIDER (sarvam_tts / gnani_timbre / edge_tts) wins.
     """
     primary = str(settings.tts_primary_provider or "").strip().lower()
     primary_kind = next((k for k, names in _TTS_PRIMARY_ALIASES.items() if primary in names), None)
@@ -265,9 +269,10 @@ def _tts_provider_chain() -> list:
         builders["sarvam"] = SarvamTTSProvider
     if settings.gnani_api_key and settings.gnani_tts_url:
         builders["gnani"] = GnaniTTSProvider
+    builders["edge"] = EdgeTTSProvider
 
-    order = (["sarvam", "gnani"] if primary_kind is None
-             else [primary_kind] + [k for k in ("sarvam", "gnani") if k != primary_kind])
+    order = (["sarvam", "gnani", "edge"] if primary_kind is None
+             else [primary_kind] + [k for k in ("sarvam", "gnani", "edge") if k != primary_kind])
     chain: list = []
     for kind in order:
         builder = builders.get(kind)

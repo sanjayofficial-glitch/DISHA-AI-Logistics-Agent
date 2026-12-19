@@ -196,12 +196,13 @@ def test_tts_chain_defaults_to_sarvam_first(monkeypatch):
     monkeypatch.setattr(settings, "sarvam_api_key", "s")
     monkeypatch.setattr(settings, "tts_primary_provider", None)
     names = [p.name for p in providers_mod._tts_provider_chain()]
-    # Default: Sarvam TTS first (human Indian voices).
-    assert names == ["sarvam_tts", "gnani_timbre"]
+    # Default: Sarvam TTS first (human Indian voices), Gnani next, then
+    # free Edge neural voices so speech never falls to the browser robot.
+    assert names == ["sarvam_tts", "gnani_timbre", "edge_tts"]
 
     monkeypatch.setattr(settings, "tts_primary_provider", "gnani_timbre")
     names = [p.name for p in providers_mod._tts_provider_chain()]
-    assert names == ["gnani_timbre", "sarvam_tts"]
+    assert names == ["gnani_timbre", "sarvam_tts", "edge_tts"]
 
 
 def test_tts_waterfall_gnani_failure_falls_to_sarvam(monkeypatch):
@@ -224,6 +225,13 @@ def test_tts_waterfall_gnani_failure_falls_to_sarvam(monkeypatch):
 
 def test_tts_waterfall_no_keys_falls_back_to_browser(monkeypatch):
     _no_speech_keys(monkeypatch)
+
+    # Deterministic: force the free Edge neural provider to fail so the
+    # terminal browser fallback is what gets exercised (no live network).
+    def _edge_fail(self, text, language="en", speaker=None):
+        raise providers_mod.ProviderError("edge unavailable in test")
+
+    monkeypatch.setattr(providers_mod.EdgeTTSProvider, "synthesize", _edge_fail)
     result = synthesize_with_waterfall("Hello", "en")
     assert result["tts_provider"] == "browser_speech"
     assert "audio_b64" not in result
