@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, voiceStart, voiceTurn, voiceCommand, approve, reject, VoiceCommandResponse, VoiceLanguage, VoiceMode, VoiceResult, VoiceRole, VoiceStatus, VoiceTurnResponse } from "../lib/api";
+import { ApiError, voiceStart, voiceTurn, voiceCommand, approve, reject, dishaSpeak, VoiceCommandResponse, VoiceLanguage, VoiceMode, VoiceResult, VoiceRole, VoiceStatus, VoiceTurnResponse } from "../lib/api";
 import { useVoice } from "../hooks/useVoice";
 import { useAudioRecorder } from "../hooks/useAudioRecorder";
 import { useAudioLevel } from "../hooks/useAudioLevel";
@@ -61,6 +61,18 @@ export function VoiceIntake() {
   }, []);
 
   const voice = useVoice(handleTranscript);
+
+  // Backend human voice (Sarvam/Gnani/Edge) with browser speech only as
+  // the last-resort fallback, so guided replies do not sound robotic.
+  async function speakHuman(text: string) {
+    if (!text) return;
+    const r = await dishaSpeak(text, language);
+    if (r?.audio_b64) {
+      voice.speakAudio(r.audio_b64, text, r.audio_format);
+      return;
+    }
+    voice.speak(text);
+  }
   const audioLevel = useAudioLevel(voice.state === "listening");
 
   async function sendAudioCommand(blob: Blob) {
@@ -118,7 +130,7 @@ export function VoiceIntake() {
     try {
       const res = await approve(threadId);
       setCmdResult((prev) => (prev ? { ...prev, reply: res.reply, status: "ok", pending_action: null, approval_required: false } : prev));
-      if (res.reply) voice.speak(res.reply);
+      if (res.reply) void speakHuman(res.reply);
     } catch (e) {
       setError(e instanceof Error ? e.message : "approval failed");
     } finally {
@@ -131,7 +143,7 @@ export function VoiceIntake() {
     try {
       const res = await reject(threadId);
       setCmdResult((prev) => (prev ? { ...prev, reply: res.reply, status: "ok", pending_action: null, approval_required: false } : prev));
-      if (res.reply) voice.speak(res.reply);
+      if (res.reply) void speakHuman(res.reply);
     } catch (e) {
       setError(e instanceof Error ? e.message : "rejection failed");
     } finally {
@@ -165,11 +177,11 @@ export function VoiceIntake() {
     if (resp.status === "done") {
       voice.setAutoRestart(false);
       voice.stopListening();
-      if (resp.summary) voice.speak(resp.summary);
+      if (resp.summary) void speakHuman(resp.summary);
     } else if (resp.status === "confirming") {
-      if (resp.summary) voice.speak(resp.summary);
+      if (resp.summary) void speakHuman(resp.summary);
     } else {
-      if (resp.ask) voice.speak(resp.ask);
+      if (resp.ask) void speakHuman(resp.ask);
     }
   }
 
@@ -184,7 +196,7 @@ export function VoiceIntake() {
       // hands-free loop: after Disha speaks, listening resumes by itself
       voice.setAutoRestart(true);
       setSession(resp);
-      if (resp.ask) voice.speak(resp.ask);
+      if (resp.ask) void speakHuman(resp.ask);
     } catch (e) {
       setError(e instanceof ApiError && e.status === 429 ? "Too many voice requests — wait a moment." : "Could not start voice session — please retry.");
     } finally {

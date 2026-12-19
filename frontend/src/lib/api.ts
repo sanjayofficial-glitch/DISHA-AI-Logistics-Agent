@@ -412,6 +412,22 @@ export async function voiceCommand(
   });
 }
 
+/** Backend human-voice TTS (Sarvam/Gnani/Edge waterfall). Returns null
+ *  when the backend has no audio, so callers fall back to browser speech. */
+export async function dishaSpeak(
+  text: string,
+  lang: "en" | "hi" | "od" = "en",
+): Promise<{ audio_b64: string | null; audio_format?: string | null; tts_provider: string } | null> {
+  try {
+    return await apiJson("/api/disha/tts", {
+      method: "POST",
+      body: JSON.stringify({ text: text.slice(0, 600), lang }),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export interface Fact {
   id: string;
   user_id: string;

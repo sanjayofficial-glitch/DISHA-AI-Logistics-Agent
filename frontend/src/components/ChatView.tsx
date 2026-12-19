@@ -10,6 +10,7 @@ import {
   listFacts,
   addFact,
   deleteFact,
+  dishaSpeak,
   Fact,
 } from "../lib/api";
 import { useVoice } from "../hooks/useVoice";
@@ -78,6 +79,18 @@ export function ChatView() {
 
   const voice = useVoice(onTranscript);
 
+  // Speak with the backend human voice (Sarvam/Gnani/Edge) when available;
+  // browser speechSynthesis (robotic) is only the last-resort fallback.
+  async function speakHuman(text: string) {
+    if (!text) return;
+    const r = await dishaSpeak(text, langHi ? "hi" : "en");
+    if (r?.audio_b64) {
+      voice.speakAudio(r.audio_b64, text, r.audio_format);
+      return;
+    }
+    voice.speak(text);
+  }
+
   const loadFacts = useCallback(async () => {
     try {
       setFacts(await listFacts());
@@ -122,10 +135,10 @@ export function ChatView() {
         // gentle, honest note — the demo planner is not an LLM
       }
       if (done.pending_action) {
-        voice.speak(`I'm ready to ${done.pending_action.summary}. Please approve or reject.`);
+        void speakHuman(`I'm ready to ${done.pending_action.summary}. Please approve or reject.`);
       } else if (done.spoken_reply) {
         // Short human spoken confirmation (full text is on screen).
-        voice.speak(done.spoken_reply);
+        void speakHuman(done.spoken_reply);
       }
     } catch (e) {
       // Restore the draft so a failed send never loses the user's words.
@@ -361,7 +374,7 @@ export function ChatView() {
               msg={m}
               onApprove={onApprove}
               onReject={onReject}
-              onSpeak={voice.speak}
+              onSpeak={(t) => void speakHuman(t)}
               busy={busy}
               isLatest={i === messages.length - 1}
               onCandidateAction={onCandidateAction}
