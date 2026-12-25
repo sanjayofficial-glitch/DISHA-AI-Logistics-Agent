@@ -36,15 +36,34 @@ def shipper_create_load(state: DishaState) -> DishaState:
     vehicle type, pickup date, budget.
     """
     intent = state.get("intent") or {}
+    weight = intent.get("weight_tonnes")
+    if weight is None:
+        weight = intent.get("weight_tons")
+    if not intent.get("origin") or not intent.get("destination") or weight is None:
+        state["status"] = "needs_input"
+        state["reply"] = "I need the pickup city, delivery city, and weight in tonnes before I can prepare that load."
+        state["pending_action"] = None
+        state["approval_required"] = False
+        return state
+    if not (intent.get("goods") or intent.get("material")):
+        state["status"] = "needs_input"
+        state["reply"] = "What goods are you sending? For example, steel or cement."
+        state["pending_action"] = None
+        state["approval_required"] = False
+        return state
+    if not intent.get("pickup_date"):
+        state["status"] = "needs_input"
+        state["reply"] = "When do you need pickup? Tomorrow, or a date like 15 December."
+        state["pending_action"] = None
+        state["approval_required"] = False
+        return state
     payload = {
         "origin": intent.get("origin") or "",
         "destination": intent.get("destination") or "",
         "goods": intent.get("goods") or intent.get("material") or "",
-        "weight_tonnes": (
-            intent.get("weight_tonnes")
-            if intent.get("weight_tonnes") is not None
-            else (intent.get("weight_tons") or 1.0)
-        ),
+        # Never invent a weight. The approval gate must not stage a load
+        # whose tonnage the shipper did not state.
+        "weight_tonnes": weight,
         "vehicle_type": intent.get("vehicle_type") or intent.get("truck_type") or "",
         "pickup_date": intent.get("pickup_date") or "",
         "budget_inr": intent.get("budget_inr"),

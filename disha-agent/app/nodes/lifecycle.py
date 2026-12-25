@@ -37,7 +37,7 @@ from ._shared import (
 # --- Shipper Intake structured output schema ------------------------------
 
 SHIPPER_INTAKE_SCHEMA = {
-    "action": "find_truck|find_load|create_request|create_trip|send_offer|accept_offer|confirm_request|remember|track|help|chat",
+    "action": "find_truck|find_load|create_request|create_trip|send_offer|accept_offer|reject_offer|counter_offer|confirm_request|update_milestone|remember|track|help|chat",
     "origin": "string|null",
     "destination": "string|null",
     "goods": "string|null",
@@ -59,7 +59,7 @@ SHIPPER_INTAKE_PROMPT = """You are the Shipper Intake Agent for DISHA, a logisti
 Extract a structured shipment intent from the user's freight request. Return ONLY a JSON object matching the provided schema.
 
 Rules:
-- If the user is asking to find trucks, find loads, create a request, post their own trip (trucker vehicle availability), send an offer, accept an offer, or confirm a request, set "action" accordingly ("create_trip" for posting a trip).
+- If the user is asking to find trucks, find loads, create a request, post their own trip (trucker vehicle availability), send an offer, accept/reject an offer, or confirm a request, set "action" accordingly ("create_trip" for posting a trip).
 - If essential fields are missing for the action, set "clarification" to ONE short question and leave other fields null.
 - Handle Hinglish/Indian English: "kal" = tomorrow, "aaj" = today, "parso" = day after tomorrow, "se" = from, "to" = to.
 - Never invent marketplace results. If you cannot determine the intent, set action to "chat" and clarification to a helpful question.
@@ -69,7 +69,8 @@ Rules:
 
 _ALLOWED_ACTIONS = {
     "find_truck", "find_load", "create_request", "create_trip", "send_offer",
-    "accept_offer", "confirm_request", "remember", "track", "help", "chat",
+    "accept_offer", "reject_offer", "counter_offer", "confirm_request", "update_milestone",
+    "remember", "track", "help", "chat",
 }
 
 
@@ -125,7 +126,16 @@ def _map_demo_plan_to_intent(plan: dict) -> dict:
         "goods": plan.get("goods"),
         "weight_tonnes": plan.get("weight_tonnes"),
         "vehicle_type": plan.get("vehicle_type"),
+        "vehicle_number": plan.get("vehicle_number"),
         "pickup_date": plan.get("pickup_date"),
+        "pickup_address": plan.get("pickup_address"),
+        "delivery_address": plan.get("delivery_address"),
+        "dimensions": plan.get("dimensions"),
+        "handling_instructions": plan.get("handling_instructions"),
+        "time_window": plan.get("time_window"),
+        "flexible_stops": plan.get("flexible_stops"),
+        "milestone": plan.get("milestone"),
+        "note": plan.get("note"),
         "budget_inr": plan.get("budget_inr"),
         "request_id": plan.get("request_id"),
         "offer_id": plan.get("offer_id"),
@@ -139,7 +149,7 @@ def _map_demo_plan_to_intent(plan: dict) -> dict:
 
 _FREIGHT_ACTIONS = {
     "find_truck", "find_load", "create_request", "create_trip",
-    "send_offer", "accept_offer", "confirm_request",
+    "send_offer", "accept_offer", "reject_offer", "counter_offer", "confirm_request", "update_milestone",
 }
 
 _ORDINAL_WORDS = {
@@ -387,8 +397,10 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                     if not intent.get("origin") or intent.get("origin") == city:
                         intent["origin"] = previous.get("origin")
             for field in ("origin", "destination", "goods", "weight_tonnes",
-                          "vehicle_type", "pickup_date", "budget_inr",
-                          "request_id", "offer_id", "trip_id"):
+                          "vehicle_type", "vehicle_number", "pickup_date", "budget_inr",
+                          "dimensions", "handling_instructions", "time_window",
+                          "flexible_stops", "pickup_address", "delivery_address",
+                          "request_id", "offer_id", "trip_id", "milestone", "note"):
                 if not intent.get(field) and previous.get(field):
                     intent[field] = previous.get(field)
 
@@ -401,12 +413,30 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                 intent["clarification"] = None
                 intent["missing_fields"] = []
 
+        # Rate answer while posting a trip ("3000 rupees per tonne"): the
+        # customer is answering the pending rate question, and bare money
+        # extraction does not map it to budget_inr on its own.
+        if (
+            previous.get("action") == "create_trip"
+            and "price_per_tonne" in prev_missing
+            and not intent.get("budget_inr")
+            and (
+                prev_missing == ["price_per_tonne"]
+                or re.search(r"₹|rs\.?|rupees|per tonne|rate|bhada|rent", message.lower())
+            )
+        ):
+            # The cue/only-field guard stops digits inside a vehicle number
+            # ("OD02XY9999") being misread as a 9999-rupee rate.
+            _price = _money_in_message(message)
+            if _price:
+                intent["budget_inr"] = _price
+
     # Recompute route completeness for search actions, role-aware:
     # - trucker + find_load: only the truck's current city is required;
     #   destination is "anywhere" (loads leaving that city).
     # - browse/anywhere requests: nothing is required, list first.
     # - shipper + find_truck: both route ends required.
-    if intent.get("action") in ("find_truck", "find_load", "create_trip"):
+    if intent.get("action") in ("find_truck", "find_load"):
         browse = bool(intent.get("browse"))
         missing = []
         if browse:
@@ -454,6 +484,12 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
             _missing.append("origin")
         if not intent.get("destination"):
             _missing.append("destination")
+        if not intent.get("goods"):
+            _missing.append("goods")
+        if intent.get("weight_tonnes") is None:
+            _missing.append("weight_tonnes")
+        if not intent.get("pickup_date"):
+            _missing.append("pickup_date")
         intent["missing_fields"] = _missing
         if not _missing:
             intent["clarification"] = None
@@ -462,11 +498,69 @@ def _merge_previous_intent(intent: dict, previous: dict | None, message: str, st
                 state,
                 "Where is pickup (loading city)?",
                 "Loading kahan se hai? Sheher ka naam batayein.")
-        else:
+        elif "destination" in _missing:
             intent["clarification"] = bi(
                 state,
                 "Where is delivery (destination city)?",
                 "Delivery kahan tak hai? Sheher ka naam batayein.")
+        elif "goods" in _missing:
+            intent["clarification"] = bi(
+                state,
+                "What goods are you sending? For example, steel or cement.",
+                "Kya bhejna hai? Jaise steel ya cement.")
+        elif "weight_tonnes" in _missing:
+            intent["clarification"] = bi(
+                state,
+                "How much weight, in tonnes?",
+                "Kitne tonne hai?")
+        else:
+            intent["clarification"] = bi(
+                state,
+                "When do you need pickup? Tomorrow, or a date like 15 December.",
+                "Kab pickup chahiye? Kal, ya koi date jaise 15 December.")
+    elif intent.get("action") == "create_trip":
+        # Live trips require vehicle type/number, capacity, departure date,
+        # and a per-tonne rate (all NOT NULL in production). Collect them
+        # here, one question at a time, instead of staging a trip that can
+        # only fail at execution. Demo-planner trip extraction uses
+        # weight_tonnes/pickup_date/budget_inr for capacity/date/price.
+        _missing = []
+        if not intent.get("origin"):
+            _missing.append("origin")
+        if not intent.get("destination"):
+            _missing.append("destination")
+        if not intent.get("vehicle_type"):
+            _missing.append("vehicle_type")
+        if not intent.get("vehicle_number"):
+            _missing.append("vehicle_number")
+        if intent.get("weight_tonnes") is None and intent.get("capacity_tonnes") is None:
+            _missing.append("capacity_tonnes")
+        if not intent.get("pickup_date"):
+            _missing.append("departure_date")
+        if intent.get("budget_inr") is None and intent.get("price_per_tonne") is None:
+            _missing.append("price_per_tonne")
+        intent["missing_fields"] = _missing
+        if not _missing:
+            intent["clarification"] = None
+        else:
+            _asks = {
+                "origin": ("Where will your truck start from? Tell me the city.",
+                           "Aapki truck kahan se chalegi? Sheher batayein."),
+                "destination": ("Where will your truck go? Tell me the destination city.",
+                                "Aapki truck kahan tak jayegi? Sheher batayein."),
+                "vehicle_type": ("What type of vehicle is it, for example open body, container, or trailer?",
+                                 "Kaunsi gaadi hai? Jaise open body, container, ya trailer."),
+                "vehicle_number": ("What is the vehicle number, for example OD02XY9999?",
+                                   "Gaadi ka number kya hai? Jaise OD02XY9999."),
+                "capacity_tonnes": ("How much free capacity is available, in tonnes?",
+                                    "Kitni jagah khali hai, tonnes me batayein."),
+                "departure_date": ("When will the truck depart? Tomorrow, or a date like 15 December.",
+                                   "Truck kab chalegi? Kal, ya koi date jaise 15 December."),
+                "price_per_tonne": ("What rate per tonne should I list, in rupees?",
+                                    "Per tonne rate kitna likhun, rupaye me?"),
+            }
+            _en, _hi = _asks[_missing[0]]
+            intent["clarification"] = bi(state, _en, _hi)
     elif intent.get("action") == "send_offer":
         _missing = []
         if not intent.get("request_id"):
@@ -572,7 +666,7 @@ def ls01_shipper_intake(state: DishaState) -> DishaState:
         state["auto_filled"] = filled
         state["reply"] = (state.get("reply") or "") + profile_autofill_note(filled)
 
-    if intent.get("action") in ("chat", "help", "track"):
+    if intent.get("action") in ("chat", "help"):
         state["status"] = "needs_input"
         state["reply"] = bi(state,
             "I can help with freight requests — finding trucks, "
@@ -623,6 +717,43 @@ def ls03_address_normalization(state: DishaState) -> DishaState:
     if norm_destination:
         intent["destination"] = norm_destination
     state["intent"] = intent
+
+    # --- Place disambiguation -------------------------------------------
+    # Some Indian place names exist in more than one state. Silently
+    # picking one sends trucks to the wrong city, so when the user named
+    # an ambiguous place without a state, ask which one they mean. When
+    # they answer with a state word, record it on the intent and proceed.
+    _ambiguous = {
+        "aurangabad": (("Bihar", ("bihar",)), ("Maharashtra", ("maharashtra",))),
+        "bijapur": (("Karnataka", ("karnataka",)), ("Chhattisgarh", ("chhattisgarh",))),
+        "pratapgarh": (("Rajasthan", ("rajasthan",)), ("Uttar Pradesh", ("uttar", "pradesh"))),
+        "bilaspur": (("Chhattisgarh", ("chhattisgarh",)), ("Uttar Pradesh", ("uttar", "pradesh"))),
+    }
+    _message = str(state.get("message") or "").lower()
+    _words = set(re.findall(r"[a-z]+", _message))
+    for _field, _raw in (("origin", origin), ("destination", destination)):
+        _key = str(_raw or "").strip().lower()
+        if _key not in _ambiguous:
+            continue
+        _options = _ambiguous[_key]
+        _chosen = next(
+            (label for label, markers in _options if all(m in _words or m in _message for m in markers)),
+            None,
+        )
+        if _chosen:
+            intent[f"{_field}_state"] = _chosen
+            state["intent"] = intent
+            continue
+        _labels = " or ".join(label for label, _ in _options)
+        state["status"] = "needs_input"
+        state["reply"] = bi(
+            state,
+            f"There is more than one {_raw}. Did you mean the one in {_labels}? Please tell me the state.",
+            f"{_raw} naam ki jagah {_labels} me bhi hai. Kaunsi wali matlab hai? State batayein.",
+        )
+        _emit(thread_id, user_id, "ls03_address_normalization", "needs_input",
+              f"ambiguous {_field}={_raw}")
+        return state
 
     unmapped = []
     if origin and not norm_origin:
@@ -727,7 +858,8 @@ def ls05_matchmaker(state: DishaState) -> DishaState:
     from ..tools.matching import rank_candidates
 
     mode = state.get("search_mode", "find_truck")
-    candidates = rank_candidates(rows, intent, mode)
+    candidates = rank_candidates(rows, intent, mode,
+                                 is_demo=getattr(store, "is_demo_store", True))
     state["candidates"] = candidates
 
     provider = current_provider()
@@ -883,6 +1015,17 @@ _VEHICLE_MULTIPLIERS = {
     "medium_truck": 1.5,
     "heavy_truck": 2.0,
     "trailer": 2.5,
+    # Canonical vehicle_type values used by intent extraction/store rows.
+    "open_body": 1.0,
+    "covered_body": 1.1,
+    "container": 1.3,
+    "trailer_40ft": 2.5,
+    "6_wheeler": 0.8,
+    "10_wheeler": 1.2,
+    "12_wheeler": 1.5,
+    "14_wheeler": 1.7,
+    "22_wheeler": 2.2,
+    "flatbed": 2.0,
 }
 
 # Pricing type multipliers
@@ -944,7 +1087,7 @@ def ls04_quote_agent(state: DishaState) -> DishaState:
     state.setdefault("agent_chain", []).append("ls04_quote_agent")
     _emit(thread_id, user_id, "ls04_quote_agent", "working", "computing price estimate")
 
-    if action not in ("find_truck", "find_load"):
+    if action not in ("find_truck", "find_load", "create_request"):
         _emit(thread_id, user_id, "ls04_quote_agent", "skipped", "not a search action")
         return state
 
@@ -1014,9 +1157,12 @@ def ls04_quote_agent(state: DishaState) -> DishaState:
             breakdown["candidate_id"] = top.get("id")
             confidence = "high"
 
+    # Nothing in this repo independently verifies a market quote: a candidate
+    # rate is transporter-listed pricing, not verification. Fixture/distance
+    # calculations are therefore always labelled estimate or indicative.
     price_classification = _price_classification(
         confidence,
-        has_verified_quote=(confidence == "high"),
+        has_verified_quote=False,
     )
 
     state["quote"] = {
@@ -1026,9 +1172,11 @@ def ls04_quote_agent(state: DishaState) -> DishaState:
         "price_classification": price_classification,
         "currency": "INR",
         "pricing_type": pricing_type,
+        "label": "DISHA indicative estimate (fixture-based)" if price_classification == "indicative" else "DISHA estimate (fixture-based)",
     }
 
-    state["status"] = "ok"
+    # Preserve a staged approval when called from coordinate for create_request.
+    state["status"] = "approval_required" if state.get("approval_required") else "ok"
     _emit(thread_id, user_id, "ls04_quote_agent", "done",
           f"estimate=₹{round(estimated, 2):,.0f} confidence={confidence} type={pricing_type} class={price_classification}")
     return state
@@ -1060,6 +1208,16 @@ def ls06_booking_confirmation(state: DishaState) -> DishaState:
 
     if not request_id:
         errors.append("request_id is required to confirm a booking")
+    else:
+        # Booking state guard: confirmation requires a winning transporter.
+        try:
+            from ..database import get_store as _get_store
+
+            _offers = _get_store(current_token_ctx()).get_request_offers(request_id)
+        except Exception:
+            _offers = []
+        if not any(str(o.get("status") or "").lower() == "accepted" for o in _offers):
+            errors.append("a booking can only be confirmed after an offer is accepted")
 
     validation = {
         "valid": len(errors) == 0,

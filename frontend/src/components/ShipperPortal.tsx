@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
-import { chat, approve, reject, myRequests, MarketplaceRequest, ApiError, PendingAction, OnboardingProfile } from "../lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { chat, approve, reject, myRequests, myShipperOffers, acceptShipperOffer, rejectShipperOffer, counterShipperOffer, MarketplaceRequest, Offer, ApiError, PendingAction, OnboardingProfile } from "../lib/api";
 import { DemoBadge } from "./DemoBadge";
 import { ApprovalCard } from "./ui/ApprovalCard";
 import { GlassCard } from "./ui/GlassCard";
+import { NotificationsPanel } from "./NotificationsPanel";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusPill } from "./ui/StatusPill";
 import { Loader2, Send, CheckCircle2, PackageSearch, MapPin, Sparkles } from "lucide-react";
@@ -35,9 +36,15 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [statusLine, setStatusLine] = useState<string | null>(null);
+  const [estimateQuote, setEstimateQuote] = useState<{ estimated_price_inr: number; label?: string; price_classification?: string } | null>(null);
+  // One idempotency key per form submission attempt: retries/double-clicks
+  // of the same submit replay the same request instead of duplicating it.
+  const submitKeyRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [pendingThreadId, setPendingThreadId] = useState<string | null>(null);
+  const [offers, setOffers] = useState<Offer[]>([]);
+  const [counterInputs, setCounterInputs] = useState<Record<string, string>>({});
 
   // Pre-filter the portal with the onboarding defaults once they load.
   useEffect(() => {
@@ -51,6 +58,11 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
       setError(e instanceof Error ? e.message : "failed to load requests");
     } finally {
       setLoading(false);
+    }
+    try {
+      setOffers(await myShipperOffers());
+    } catch {
+      setOffers([]);
     }
   }, []);
 
@@ -100,7 +112,14 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
       `${form.weight} tonnes, ${form.goods || "goods"}${form.vehicle ? ", " + form.vehicle : ""}, ` +
       `${form.date || "tomorrow"}${form.budget ? ", budget " + form.budget : ""}`;
     try {
-      const { done } = await chat(msg);
+      if (!submitKeyRef.current) {
+        submitKeyRef.current =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `submit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+      const { done } = await chat(msg, undefined, submitKeyRef.current);
+      setEstimateQuote(done.quote ?? null);
       if (done.status === "approval_required" && done.pending_action) {
         setStatusLine(`Approval required: ${done.pending_action.summary}. Nothing written yet — click Approve to confirm.`);
         setPendingAction(done.pending_action);
@@ -133,6 +152,7 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
     try {
       const res = await approve(threadId);
       setStatusLine(res.reply);
+      submitKeyRef.current = null;
       setPendingAction(null);
       setPendingThreadId(null);
       await refresh();
@@ -154,6 +174,30 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "rejection failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function offerAction(kind: "accept" | "reject" | "counter", offerId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      if (kind === "accept") await acceptShipperOffer(offerId);
+      else if (kind === "reject") await rejectShipperOffer(offerId);
+      else {
+        const price = Number(counterInputs[offerId]);
+        if (!Number.isFinite(price) || price <= 0) {
+          setError("Enter a counter price above zero rupees.");
+          setBusy(false);
+          return;
+        }
+        await counterShipperOffer(offerId, price);
+      }
+      setStatusLine(`Offer ${offerId}: ${kind === "counter" ? "counter sent" : `${kind}ed`}. Refreshing…`);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "offer action failed");
     } finally {
       setBusy(false);
     }
@@ -183,6 +227,7 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
     "bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-disha-600/60 w-full";
 
   return (
+    <>
     <div className="grid lg:grid-cols-[420px_1fr] gap-6">
       <GlassCard className="p-5 space-y-4 h-fit">
         <div className="flex items-center gap-2">
@@ -276,6 +321,14 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
         </div>
         {error && <div className="text-xs text-red-400">{error}</div>}
         {statusLine && <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">{statusLine}</div>}
+        {estimateQuote && (
+          <div className="text-xs text-sky-200 bg-sky-500/10 border border-sky-500/30 rounded-lg px-3 py-2">
+            <span className="font-semibold">DISHA indicative estimate: ₹{Number(estimateQuote.estimated_price_inr).toLocaleString("en-IN")}</span>{" "}
+            ({estimateQuote.label || "fixture-based estimate"}
+            {estimateQuote.price_classification ? `, ${estimateQuote.price_classification}` : ""}). Transporter-listed
+            rates, when shown in chat results, are sellers' prices and are separate from this estimate.
+          </div>
+        )}
         {pendingAction && (
           <ApprovalCard
             action={pendingAction}
@@ -346,7 +399,62 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
             </div>
           ))}
         </div>
+
+        <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400 mt-6 mb-3">Offers on my loads</h2>
+        {offers.filter((o) => o.status === "pending").length === 0 ? (
+          <p className="text-xs text-slate-500 py-4 text-center">No pending offers yet.</p>
+        ) : (
+          <div className="space-y-3">
+            {offers
+              .filter((o) => o.status === "pending")
+              .map((o) => (
+                <div key={o.id} className="glass rounded-xl p-4">
+                  <div className="text-sm font-semibold text-slate-100">
+                    {o.origin_city ?? "?"} → {o.destination_city ?? "?"}
+                    {o.price_inr != null && (
+                      <span className="text-emerald-300"> · ₹{Number(o.price_inr).toLocaleString("en-IN")}</span>
+                    )}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 mt-1">{o.id} · on {o.request_id}</div>
+                  <div className="flex flex-wrap items-center gap-2 mt-3">
+                    <button
+                      onClick={() => offerAction("accept", o.id)}
+                      disabled={busy}
+                      className="press text-xs px-3 py-2 min-h-[44px] rounded-lg bg-emerald-600/20 border border-emerald-600/40 text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-40"
+                    >
+                      Accept
+                    </button>
+                    <button
+                      onClick={() => offerAction("reject", o.id)}
+                      disabled={busy}
+                      className="press text-xs px-3 py-2 min-h-[44px] rounded-lg bg-red-600/15 border border-red-500/40 text-red-300 hover:bg-red-600/25 disabled:opacity-40"
+                    >
+                      Reject
+                    </button>
+                    <input
+                      className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-xs w-28"
+                      type="number"
+                      min="0"
+                      placeholder="Counter ₹"
+                      aria-label={`Counter price for offer ${o.id}`}
+                      value={counterInputs[o.id] ?? ""}
+                      onChange={(e) => setCounterInputs((m) => ({ ...m, [o.id]: e.target.value }))}
+                    />
+                    <button
+                      onClick={() => offerAction("counter", o.id)}
+                      disabled={busy}
+                      className="press text-xs px-3 py-2 min-h-[44px] rounded-lg bg-amber-600/20 border border-amber-500/40 text-amber-200 hover:bg-amber-600/30 disabled:opacity-40"
+                    >
+                      Counter
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
       </GlassCard>
     </div>
+    <NotificationsPanel />
+    </>
   );
 }

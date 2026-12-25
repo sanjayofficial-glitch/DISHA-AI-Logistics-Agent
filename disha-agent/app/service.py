@@ -14,6 +14,7 @@ import uuid
 from . import events as events_mod
 from .config import settings
 from .context import clear_request_context, set_request_context
+from .db.interface import strip_owner_identifiers
 from .db.user_store import DishaUserStore
 from .graph import create_graph
 from .logging_config import get_logger
@@ -51,7 +52,7 @@ class AgentService:
     def _config(self, thread_id: str) -> dict:
         return {"configurable": {"thread_id": thread_id}}
 
-    def chat(self, token: str, message: str, thread_id: str | None = None, lang: str | None = None, role_hint: str | None = None) -> dict:
+    def chat(self, token: str, message: str, thread_id: str | None = None, lang: str | None = None, role_hint: str | None = None, idempotency_key: str | None = None) -> dict:
         from .auth import verify_token
         from .voice import normalize_freight_transcript
 
@@ -108,6 +109,7 @@ class AgentService:
                 "role": role,
                 "message": normalized_message,
                 "raw_message": message,
+                "idempotency_key": idempotency_key or "",
                 "user_profile": profile,
             }
             try:
@@ -298,7 +300,7 @@ class AgentService:
                 _cc = dict(_c)
                 _ex = _cc.get("extra")
                 if isinstance(_ex, dict):
-                    _cc["extra"] = {k: v for k, v in _ex.items() if not k.endswith("_user_id")}
+                    _cc["extra"] = strip_owner_identifiers(_ex)
                 _cands.append(_cc)
             else:
                 _cands.append(_c)
@@ -338,6 +340,12 @@ class AgentService:
             "quote": result.get("quote") or None,
             "spoken_reply": _spoken,
             "demo_mode": result.get("demo_mode", settings.demo_mode),
+            # Multi-agent transparency: which specialist agents ran this turn,
+            # in delegation order (app/agents.py trace).
+            "agents_run": [t.get("agent") for t in (result.get("agent_trace") or [])],
+            "agent_trace": result.get("agent_trace") or [],
+            "tracking": result.get("tracking"),
+            "negotiation_advice": result.get("negotiation_advice"),
         }
 
 

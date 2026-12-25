@@ -578,6 +578,55 @@ function MessageRow({
           </div>
         )}
 
+        {done?.agents_run && done.agents_run.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500" aria-label="Agents that handled this">
+            <span className="uppercase tracking-wide">Agents:</span>
+            {done.agents_run.map((name, i) => (
+              <span key={`${name}-${i}`} className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono">
+                {name}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {done?.negotiation_advice && done.negotiation_advice.kind !== "unavailable" && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            <span className="font-semibold">Price check: </span>
+            {done.negotiation_advice.position === "above_shipper_budget" &&
+              "Your price is above the shipper budget reference. "}
+            {done.negotiation_advice.position === "above_your_budget" &&
+              "This offer is above your budget reference. "}
+            {done.negotiation_advice.suggestion?.suggested_price_inr != null && (
+              <>Suggested counter: ₹{Number(done.negotiation_advice.suggestion.suggested_price_inr).toLocaleString("en-IN")}. </>
+            )}
+            Nothing is sent until you approve.
+          </div>
+        )}
+
+        {done?.quote && done.quote.estimated_price_inr != null && (
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+            <span className="font-semibold">
+              DISHA estimate: ₹{Number(done.quote.estimated_price_inr).toLocaleString("en-IN")}
+            </span>{" "}
+            ({done.quote.label || "fixture-based indicative estimate"}
+            {done.quote.price_classification ? `, ${done.quote.price_classification}` : ""}). This is
+            DISHA's calculated estimate for the route and weight. Prices on transporter cards below are
+            sellers' listed rates, not this estimate.
+          </div>
+        )}
+
+        {done?.tracking?.found && (
+          <div className="rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">
+            <span className="font-semibold text-slate-100">{done.tracking.request_id}: {done.tracking.status}</span>
+            {done.tracking.gps
+              ? ` · Live GPS at ${done.tracking.gps.updated_at ?? "unknown time"}`
+              : " · No live GPS shared right now (manual updates only)"}
+            {done.tracking.last_milestone
+              ? ` · Last update: ${done.tracking.last_milestone}${done.tracking.last_update_at ? ` at ${done.tracking.last_update_at}` : ""}`
+              : " · No manual update recorded yet"}
+          </div>
+        )}
+
         {done?.candidates && done.candidates.length > 0 && (
           <div className="space-y-1.5">
             {done.candidates.map((c, idx) => (

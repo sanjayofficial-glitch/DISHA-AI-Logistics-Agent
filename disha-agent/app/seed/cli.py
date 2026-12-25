@@ -15,20 +15,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from app.config import settings  # noqa: E402
 from app.database import SQLiteStore, utcnow  # noqa: E402
 from app.seed.demo_data import (  # noqa: E402
+    DEMO_PROFILES,
     NOTIFICATIONS,
     OFFERS,
     REQUESTS,
     SHIPMENTS,
     TRIPS,
 )
+from app.db.user_store import DishaUserStore  # noqa: E402
 
 
 def seed(store: SQLiteStore, reset: bool = False) -> dict:
     if reset:
         for table in ("shipment_requests", "requests", "shipments", "trips",
-                      "notifications", "facts", "events"):
+                      "notifications", "facts", "events", "user_profiles"):
             store._exec(f"DELETE FROM {table}")
-    stats = {"trips": 0, "shipments": 0, "requests": 0, "offers": 0, "notifications": 0}
+    stats = {"trips": 0, "shipments": 0, "requests": 0, "offers": 0, "notifications": 0, "profiles": 0}
 
     count = store._q1("SELECT COUNT(*) c FROM trips")["c"]
     if count == 0:
@@ -92,6 +94,14 @@ def seed(store: SQLiteStore, reset: bool = False) -> dict:
                 (f"NOTIF-SEED-{idx:04d}", n[0], n[1], n[2], n[3], utcnow()),
             )
             stats["notifications"] += 1
+
+    # Synthetic onboarding profiles make the role check testable and keep
+    # demo accounts from being treated as unverified live customers.
+    profile_store = DishaUserStore(store.db_path)
+    for uid, profile in DEMO_PROFILES.items():
+        if profile_store.get_profile(uid) is None:
+            profile_store.upsert_profile(uid, {**profile, "onboarding_completed": True})
+            stats["profiles"] += 1
 
     return stats
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { trackingStatus, trackingMilestones, TrackingStatus, TrackingMilestone } from "../lib/api";
+import { trackingStatus, trackingMilestones, trackingRecordMilestone, TrackingStatus, TrackingMilestone } from "../lib/api";
 import { DemoBadge } from "../components/DemoBadge";
 import { GlassCard } from "../components/ui/GlassCard";
 import { EmptyState } from "../components/ui/EmptyState";
@@ -46,6 +46,10 @@ export function TrackingPage() {
   const [requestId, setRequestId] = useState(() => searchParams.get("id") || "");
   const [status, setStatus] = useState<NonNullable<TrackingStatus["request"]> | null>(null);
   const [milestones, setMilestones] = useState<TrackingMilestone[]>([]);
+  const [tripId, setTripId] = useState<string | null>(null);
+  const [milestoneText, setMilestoneText] = useState("");
+  const [milestoneNote, setMilestoneNote] = useState("");
+  const [recordLine, setRecordLine] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,9 +64,11 @@ export function TrackingPage() {
       const [s, m] = await Promise.all([trackingStatus(id), trackingMilestones(id)]);
       setStatus(s.request);
       setMilestones(m.milestones);
+      setTripId(m.trip_id ?? null);
     } catch (e) {
       setStatus(null);
       setMilestones([]);
+      setTripId(null);
       setError(e instanceof Error ? e.message : "tracking failed");
     } finally {
       setBusy(false);
@@ -75,6 +81,24 @@ export function TrackingPage() {
     // Deep-link fetch once on mount only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function recordMilestone() {
+    if (!tripId || !milestoneText.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    setRecordLine(null);
+    try {
+      await trackingRecordMilestone(tripId, { milestone: milestoneText.trim(), note: milestoneNote.trim() });
+      setRecordLine(`Recorded update "${milestoneText.trim()}" on trip ${tripId}.`);
+      setMilestoneText("");
+      setMilestoneNote("");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "could not record milestone");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="max-w-3xl mx-auto py-6 space-y-6">
@@ -146,6 +170,37 @@ export function TrackingPage() {
                 <MilestoneItem key={m.id} m={m} />
               ))}
             </div>
+            {tripId && (
+              <div className="mt-4 border-t border-slate-800 pt-3 space-y-2">
+                <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                  Record trip update (trip {tripId}; only the trip transporter can post)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={milestoneText}
+                    onChange={(e) => setMilestoneText(e.target.value)}
+                    placeholder="e.g. picked_up, loaded, delivered"
+                    aria-label="Milestone"
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs w-44 focus:outline-none focus:border-disha-600/60"
+                  />
+                  <input
+                    value={milestoneNote}
+                    onChange={(e) => setMilestoneNote(e.target.value)}
+                    placeholder="Note (optional)"
+                    aria-label="Milestone note"
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs flex-1 min-w-[140px] focus:outline-none focus:border-disha-600/60"
+                  />
+                  <button
+                    onClick={() => void recordMilestone()}
+                    disabled={busy || !milestoneText.trim()}
+                    className="press text-xs px-3 py-2 min-h-[44px] rounded-lg bg-disha-600 hover:bg-disha-500 text-white font-semibold disabled:opacity-40"
+                  >
+                    Record update
+                  </button>
+                </div>
+                {recordLine && <div className="text-xs text-emerald-300">{recordLine}</div>}
+              </div>
+            )}
           </GlassCard>
         </div>
       ) : (

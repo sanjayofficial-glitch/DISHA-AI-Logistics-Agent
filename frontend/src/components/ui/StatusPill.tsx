@@ -9,6 +9,7 @@ export type StatusKind =
   | "collecting"
   | "confirming"
   | "declined"
+  | "rejected"
   | "error"
   | "demo";
 
@@ -20,6 +21,7 @@ const STATUS_CONFIG: Record<StatusKind, { icon: typeof Clock; label: string; cla
   collecting: { icon: Mic, label: "Collecting", className: "text-disha-400 bg-disha-500/10 border-disha-500/30" },
   confirming: { icon: HelpCircle, label: "Confirming", className: "text-disha-400 bg-disha-500/10 border-disha-500/30" },
   declined: { icon: XCircle, label: "Declined", className: "text-slate-400 bg-slate-500/10 border-slate-500/30" },
+  rejected: { icon: XCircle, label: "Rejected", className: "text-red-400 bg-red-500/10 border-red-500/30" },
   error: { icon: AlertTriangle, label: "Error", className: "text-red-400 bg-red-500/10 border-red-500/30" },
   demo: { icon: FlaskConical, label: "Demo", className: "text-violet-400 bg-violet-500/10 border-violet-500/30" },
 };

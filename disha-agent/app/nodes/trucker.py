@@ -44,7 +44,8 @@ def trucker_search_loads(state: DishaState) -> DishaState:
     rows = store.search_pending_requests(origin, destination)
     from ..tools.matching import rank_candidates
 
-    candidates = rank_candidates(rows, intent, "find_load")
+    candidates = rank_candidates(rows, intent, "find_load",
+                                 is_demo=getattr(store, "is_demo_store", True))
     state["candidates"] = candidates
     state["search_mode"] = "find_load"
     state["raw_rows"] = rows
@@ -96,22 +97,31 @@ def trucker_place_bid(state: DishaState) -> DishaState:
 
 
 def trucker_update_milestone(state: DishaState) -> DishaState:
-    """Record a transit milestone for a trip (read-only status update)."""
-    store = get_store(current_token_ctx())
+    """Stage a `record_milestone` pending action for approval.
+
+    A milestone changes the shipment record, so like every other write it
+    must not execute until the trucker approves the read-back. The tool
+    itself re-checks trucker role and trip ownership at execution time.
+    """
     intent = state.get("intent") or {}
     trip_id = (intent.get("trip_id") or "").strip().upper()
-    milestone = (intent.get("milestone") or "in_transit").strip()
+    milestone = (intent.get("milestone") or "").strip()
     user_id = state.get("user_id") or current_user_id_ctx()
 
     if not trip_id:
         state["status"] = "needs_input"
         state["reply"] = "Which trip should I update? Please give the trip id (e.g. TRIP-XXXX)."
         return state
+    if not milestone:
+        state["status"] = "needs_input"
+        state["reply"] = "What update should I record for that trip, for example loaded, picked up, or delivered?"
+        return state
 
-    row = store.record_milestone(trip_id, user_id, milestone)
-    state["milestone"] = row
-    state["status"] = "ok"
-    state["reply"] = f"Milestone recorded for {trip_id}: {milestone}."
-    _emit(state["thread_id"], user_id, "trucker_update_milestone", "done",
-          f"trip={trip_id} milestone={milestone}")
-    return state
+    summary = f"record the trip update '{milestone}' on trip {trip_id}"
+    _emit(state["thread_id"], user_id, "trucker_update_milestone", "approval_required",
+          summary, llm_provider=state.get("llm_provider"), demo_mode=state.get("demo_mode"))
+    return _stage_pending_action(
+        state, "record_milestone",
+        {"trip_id": trip_id, "milestone": milestone, "note": intent.get("note") or ""},
+        summary,
+    )

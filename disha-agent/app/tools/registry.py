@@ -84,7 +84,11 @@ def all_tools_for_action(action: str) -> list[str]:
         "create_trip": ["create_trip"],
         "send_offer": ["create_transporter_offer"],
         "accept_offer": ["accept_offer"],
+        "reject_offer": ["reject_offer"],
+        "counter_offer": ["counter_offer"],
         "confirm_request": ["confirm_request"],
+        "update_milestone": ["record_milestone"],
+        "record_milestone": ["record_milestone"],
         "remember": ["add_memory"],
     }
     return mapping.get(action, [])

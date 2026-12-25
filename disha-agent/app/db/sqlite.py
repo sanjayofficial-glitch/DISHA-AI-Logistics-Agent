@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS trips (
     capacity_tonnes REAL,
     price_per_tonne REAL,
     vehicle_type TEXT,
+    flexible_stops TEXT DEFAULT '',
     reliability_score REAL DEFAULT 0.8,
     status TEXT DEFAULT 'active',
     note TEXT DEFAULT '',
@@ -53,6 +54,9 @@ CREATE TABLE IF NOT EXISTS requests (
     vehicle_type TEXT,
     pickup_date TEXT,
     budget_inr REAL,
+    dimensions TEXT DEFAULT '',
+    handling_instructions TEXT DEFAULT '',
+    time_window TEXT DEFAULT '',
     status TEXT DEFAULT 'pending',
     created_at TEXT,
     confirmed_at TEXT,
@@ -114,6 +118,13 @@ CREATE TABLE IF NOT EXISTS support_tickets (
     created_at TEXT,
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS request_idempotency (
+    user_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    created_at TEXT,
+    PRIMARY KEY (user_id, idempotency_key)
+);
 CREATE INDEX IF NOT EXISTS idx_trips_cities ON trips(origin_city, destination_city);
 CREATE INDEX IF NOT EXISTS idx_shipments_cities ON shipments(origin_city, destination_city);
 CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id, thread_id);
@@ -136,7 +147,41 @@ class SQLiteStore(MarketplaceStore):
         # with "database is locked"; wait briefly instead.
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
+        self._ensure_columns()
         self._conn.commit()
+
+    def _ensure_columns(self) -> None:
+        """Add later columns to a pre-existing local demo database file.
+
+        CREATE TABLE IF NOT EXISTS never alters an existing file, so a demo
+        database created before these fields existed would otherwise fail on
+        writes that reference them.
+        """
+        wanted = {
+            "trips": ("flexible_stops",),
+            "requests": ("dimensions", "handling_instructions", "time_window"),
+        }
+        for table, columns in wanted.items():
+            existing = {
+                row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")
+            }
+            for column in columns:
+                if column not in existing:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} TEXT DEFAULT ''"
+                    )
+        # Database-level duplicate guard: at most one pending request per
+        # shipper+route+cargo+weight. Legacy demo files that already contain
+        # duplicate pending rows keep working via the tool-layer semantic
+        # dedupe, so a failed index creation must never break store startup.
+        try:
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_pending_dedupe "
+                "ON requests(shipper_user_id, origin_city, destination_city, lower(goods), weight_tonnes) "
+                "WHERE status='pending'"
+            )
+        except sqlite3.IntegrityError:
+            pass
 
     # -- helpers ----------------------------------------------------------
     def _q(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -179,11 +224,33 @@ class SQLiteStore(MarketplaceStore):
     def search_trips(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
         return self._search_optional("trips", "active", "departure_date", origin, destination, limit)
 
+    def _merged_pending_loads(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
+        """Unified demo discovery source of truth.
+
+        Chat-created loads live in ``requests`` while seeded browse loads live
+        in ``shipments``. Transporter discovery (chat find_load, voice search,
+        Trucker Portal) must see both, otherwise a shipper-created REQ- would
+        be invisible to transporters. Rows are deduped by id and capped.
+        """
+        cap = limit or settings.search_limit
+        seen: set[str] = set()
+        merged: list[dict] = []
+        for row in (
+            self._search_optional("requests", "pending", "created_at DESC", origin, destination, cap)
+            + self._search_optional("shipments", "pending", "pickup_date", origin, destination, cap)
+        ):
+            rid = row.get("id")
+            if rid in seen:
+                continue
+            seen.add(rid)
+            merged.append(row)
+        return merged[:cap]
+
     def search_shipments(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
-        return self._search_optional("shipments", "pending", "pickup_date", origin, destination, limit)
+        return self._merged_pending_loads(origin, destination, limit)
 
     def search_pending_requests(self, origin: str, destination: str, limit: int | None = None) -> list[dict]:
-        return self._search_optional("requests", "pending", "created_at DESC", origin, destination, limit)
+        return self._merged_pending_loads(origin, destination, limit)
 
     def find_duplicate_request(
         self,
@@ -221,17 +288,60 @@ class SQLiteStore(MarketplaceStore):
 
     def get_user_offers(self, user_id: str) -> list[dict]:
         return self._q(
-            "SELECT so.*, r.origin_city, r.destination_city, r.goods, r.weight_tonnes, r.pickup_date "
-            "FROM shipment_requests so LEFT JOIN requests r ON r.id=so.request_id "
+            "SELECT so.*, COALESCE(r.origin_city, s.origin_city) AS origin_city, "
+            "COALESCE(r.destination_city, s.destination_city) AS destination_city, "
+            "COALESCE(r.goods, s.goods) AS goods, "
+            "COALESCE(r.weight_tonnes, s.weight_tonnes) AS weight_tonnes, "
+            "COALESCE(r.pickup_date, s.pickup_date) AS pickup_date, "
+            "COALESCE(r.status, s.status) AS request_status "
+            "FROM shipment_requests so "
+            "LEFT JOIN requests r ON r.id=so.request_id "
+            "LEFT JOIN shipments s ON s.id=so.request_id "
             "WHERE so.transporter_user_id=? ORDER BY so.created_at DESC",
             (user_id,),
         )
 
-    def get_pending_shipments(self) -> list[dict]:
+    def get_user_shipments(self, user_id: str) -> list[dict]:
         return self._q(
+            "SELECT * FROM shipments WHERE shipper_user_id=? ORDER BY pickup_date",
+            (user_id,),
+        )
+
+    def get_pending_shipments(self) -> list[dict]:
+        seeded = self._q(
             "SELECT s.*, (SELECT COUNT(*) FROM shipment_requests so WHERE so.request_id=s.id AND so.status='pending') "
             "AS offers_pending FROM shipments s WHERE s.status='pending' ORDER BY s.pickup_date",
         )
+        created = self._q(
+            "SELECT r.*, (SELECT COUNT(*) FROM shipment_requests so WHERE so.request_id=r.id AND so.status='pending') "
+            "AS offers_pending FROM requests r WHERE r.status='pending' ORDER BY r.pickup_date",
+        )
+        seen: set[str] = set()
+        out: list[dict] = []
+        for row in created + seeded:
+            if row.get("id") in seen:
+                continue
+            seen.add(row.get("id"))
+            out.append(row)
+        return out
+
+    # -- idempotency --------------------------------------------------------
+    def get_idempotent_request(self, user_id: str, idempotency_key: str) -> dict | None:
+        row = self._q1(
+            "SELECT request_id FROM request_idempotency WHERE user_id=? AND idempotency_key=?",
+            (user_id, idempotency_key),
+        )
+        if not row:
+            return None
+        return self.get_request(row["request_id"]) or {"id": row["request_id"], "status": "pending"}
+
+    def record_idempotency(self, user_id: str, idempotency_key: str, request_id: str) -> bool:
+        cur = self._conn.execute(
+            "INSERT OR IGNORE INTO request_idempotency (user_id, idempotency_key, request_id, created_at) VALUES (?,?,?,?)",
+            (user_id, idempotency_key, request_id, utcnow()),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
 
     def get_shipment(self, shipment_id: str) -> dict | None:
         return self._q1("SELECT * FROM shipments WHERE id=?", (shipment_id,))
@@ -253,7 +363,7 @@ class SQLiteStore(MarketplaceStore):
 
     # -- writes -----------------------------------------------------------
     def create_shipment_request(self, payload: dict) -> dict:
-        rid = f"REQ-{uuid.uuid4().hex[:8].upper()}"
+        rid = str(payload.get("id") or f"REQ-{uuid.uuid4().hex[:8].upper()}").upper()
         row = {
             "id": rid,
             "shipper_user_id": payload["shipper_user_id"],
@@ -264,6 +374,9 @@ class SQLiteStore(MarketplaceStore):
             "vehicle_type": str(payload.get("vehicle_type") or ""),
             "pickup_date": str(payload.get("pickup_date") or ""),
             "budget_inr": payload.get("budget_inr"),
+            "dimensions": str(payload.get("dimensions") or ""),
+            "handling_instructions": str(payload.get("handling_instructions") or ""),
+            "time_window": str(payload.get("time_window") or ""),
             "status": "pending",
             "created_at": utcnow(),
             "confirmed_at": None,
@@ -272,10 +385,12 @@ class SQLiteStore(MarketplaceStore):
         }
         self._exec(
             "INSERT INTO requests (id, shipper_user_id, origin_city, destination_city, goods, "
-            "weight_tonnes, vehicle_type, pickup_date, budget_inr, status, created_at, confirmed_at, "
-            "note, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "weight_tonnes, vehicle_type, pickup_date, budget_inr, dimensions, handling_instructions, "
+            "time_window, status, created_at, confirmed_at, note, source) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             tuple(row[k] for k in ("id", "shipper_user_id", "origin_city", "destination_city", "goods",
                                    "weight_tonnes", "vehicle_type", "pickup_date", "budget_inr",
+                                   "dimensions", "handling_instructions", "time_window",
                                    "status", "created_at", "confirmed_at", "note", "source")),
         )
         return self.get_request(rid) or row
@@ -291,6 +406,7 @@ class SQLiteStore(MarketplaceStore):
             "capacity_tonnes": payload.get("capacity_tonnes") or payload.get("weight_tonnes"),
             "price_per_tonne": payload.get("price_per_tonne") or payload.get("budget_inr"),
             "vehicle_type": str(payload.get("vehicle_type") or ""),
+            "flexible_stops": str(payload.get("flexible_stops") or ""),
             "reliability_score": 0.8,
             "status": "active",
             "note": "[DEMO] synthetic trip",
@@ -298,11 +414,12 @@ class SQLiteStore(MarketplaceStore):
         }
         self._exec(
             "INSERT INTO trips (id, transporter_user_id, origin_city, destination_city, "
-            "departure_date, capacity_tonnes, price_per_tonne, vehicle_type, "
-            "reliability_score, status, note, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "departure_date, capacity_tonnes, price_per_tonne, vehicle_type, flexible_stops, "
+            "reliability_score, status, note, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             tuple(row[k] for k in ("id", "transporter_user_id", "origin_city", "destination_city",
                                     "departure_date", "capacity_tonnes", "price_per_tonne",
-                                    "vehicle_type", "reliability_score", "status", "note", "source")),
+                                    "vehicle_type", "flexible_stops", "reliability_score",
+                                    "status", "note", "source")),
         )
         return self.get_trip(tid) or row
 
@@ -345,14 +462,63 @@ class SQLiteStore(MarketplaceStore):
             raise KeyError("offer not found")
         if offer["status"] != "pending":
             raise ValueError("only pending offers can be accepted")
-        # Conditional update: a concurrent accept cannot also succeed.
+        request_id = offer.get("request_id") or ""
+        # Single atomic conditional update: this offer must still be pending,
+        # no other offer on the same request may already be accepted, and the
+        # parent request/shipment must not already be confirmed. Concurrent
+        # accepts of competing offers cannot both pass this guard.
         cur = self._conn.execute(
-            "UPDATE shipment_requests SET status='accepted', decided_at=? WHERE id=? AND status='pending'",
+            "UPDATE shipment_requests SET status='accepted', decided_at=? "
+            "WHERE id=? AND status='pending' "
+            "AND NOT EXISTS (SELECT 1 FROM shipment_requests o WHERE o.request_id=? AND o.status='accepted' AND o.id != ?) "
+            "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.id=? AND r.status='confirmed') "
+            "AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.id=? AND s.status='confirmed')",
+            (utcnow(), offer_id, request_id, offer_id, request_id, request_id),
+        )
+        self._conn.commit()
+        if cur.rowcount == 0:
+            parent = self.get_request(request_id) or self.get_shipment(request_id)
+            if parent and str(parent.get("status") or "").lower() == "confirmed":
+                raise ValueError("cannot accept an offer after the booking is confirmed")
+            others = [o for o in self.get_request_offers(request_id) if str(o.get("status") or "").lower() == "accepted"]
+            if others:
+                raise ValueError("another offer on this request has already been accepted")
+            raise ValueError("only pending offers can be accepted")
+        return self.get_offer(offer_id) or offer
+
+    def reject_offer(self, offer_id: str) -> dict:
+        offer = self.get_offer(offer_id)
+        if not offer:
+            raise KeyError("offer not found")
+        if offer["status"] != "pending":
+            raise ValueError("only pending offers can be rejected")
+        cur = self._conn.execute(
+            "UPDATE shipment_requests SET status='rejected', decided_at=? WHERE id=? AND status='pending'",
             (utcnow(), offer_id),
         )
         self._conn.commit()
         if cur.rowcount == 0:
-            raise ValueError("only pending offers can be accepted")
+            raise ValueError("only pending offers can be rejected")
+        return self.get_offer(offer_id) or offer
+
+    def counter_offer(self, offer_id: str, price_inr: float) -> dict:
+        offer = self.get_offer(offer_id)
+        if not offer:
+            raise KeyError("offer not found")
+        if offer["status"] != "pending":
+            raise ValueError("only pending offers can be countered")
+        previous = offer.get("price_inr")
+        cur = self._conn.execute(
+            "UPDATE shipment_requests SET price_inr=?, note=? WHERE id=? AND status='pending'",
+            (
+                price_inr,
+                f"Countered at ₹{price_inr:,.0f} (was ₹{previous:,.0f})" if previous else f"Countered at ₹{price_inr:,.0f}",
+                offer_id,
+            ),
+        )
+        self._conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError("only pending offers can be countered")
         return self.get_offer(offer_id) or offer
 
     def confirm_request(self, request_id: str) -> dict:
@@ -361,14 +527,18 @@ class SQLiteStore(MarketplaceStore):
             raise KeyError("request not found")
         if req["status"] != "pending":
             raise ValueError("only pending requests can be confirmed")
+        # Atomic guard: a booking can only be confirmed once a transporter
+        # offer has actually been accepted.
         now = utcnow()
         cur = self._conn.execute(
-            "UPDATE requests SET status='confirmed', confirmed_at=? WHERE id=? AND status='pending'",
-            (now, request_id),
+            "UPDATE requests SET status='confirmed', confirmed_at=? "
+            "WHERE id=? AND status='pending' "
+            "AND EXISTS (SELECT 1 FROM shipment_requests o WHERE o.request_id=? AND o.status='accepted')",
+            (now, request_id, request_id),
         )
         self._conn.commit()
         if cur.rowcount == 0:
-            raise ValueError("only pending requests can be confirmed")
+            raise ValueError("a request can only be confirmed after an offer is accepted")
         return self.get_request(request_id) or req
 
     def record_milestone(self, trip_id: str, user_id: str, milestone: str, note: str = "") -> dict:

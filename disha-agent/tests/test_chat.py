@@ -126,12 +126,12 @@ def test_accept_offer_flow(client):
     assert offer["status"] == "pending"
     assert offer["transporter_user_id"] == "demo-transporter-01"
 
-    # transporter accepts own offer
+    # The shipper who owns the request accepts the transporter's offer.
     r = client.post("/chat", json={"message": f"accept offer {offer['id']}"},
-                    headers=auth_headers(transporter))
+                    headers=auth_headers(shipper))
     done = [m for m in parse_stream(r) if m["type"] == "done"][0]
     assert done["status"] == "approval_required"
-    client.post("/approve", json={"thread_id": done["thread_id"]}, headers=auth_headers(transporter))
+    client.post("/approve", json={"thread_id": done["thread_id"]}, headers=auth_headers(shipper))
     offers = client.get("/portal/trucker/offers", headers=auth_headers(transporter)).json()["offers"]
     assert next(o for o in offers if o["id"] == offer["id"])["status"] == "accepted"
 

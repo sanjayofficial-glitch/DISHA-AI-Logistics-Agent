@@ -23,6 +23,7 @@ from . import events as events_mod
 from .auth import create_dev_token, require_token, require_user, verify_token
 from .config import settings
 from .database import get_store
+from .db.interface import strip_owner_identifiers
 from .db.user_store import DishaUserStore
 from .logging_config import configure_logging, get_logger
 from .memory.store import MemoryStore
@@ -107,6 +108,7 @@ class ChatBody(BaseModel):
     # UX role hint from the hosting website (shipper/trucker). Conversation
     # routing only; never trusted for authorization (see service.chat).
     role: Optional[str] = Field(default=None, max_length=16)
+    idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
 
 class ApproveBody(BaseModel):
@@ -210,6 +212,14 @@ def health():
     return body
 
 
+@app.get("/agents")
+def list_agents_endpoint(user_id: str = Depends(require_user)):
+    """Multi-agent catalog: each specialist agent and its state contract."""
+    from .agents import list_agents
+
+    return {"agents": list_agents()}
+
+
 # ---------------------------------------------------------------------------
 # Demo login (dev only)
 # ---------------------------------------------------------------------------
@@ -300,7 +310,8 @@ async def chat(req: Request, body: ChatBody):
     token = auth[1]
 
     async def gen():
-        result = await asyncio.to_thread(service.chat, token, body.message, body.thread_id, body.lang, body.role)
+        _chat_kwargs = {"idempotency_key": body.idempotency_key} if body.idempotency_key else {}
+        result = await asyncio.to_thread(service.chat, token, body.message, body.thread_id, body.lang, body.role, **_chat_kwargs)
         reply = result.get("reply") or ""
         # stream the completed reply in plain-text chunks (honest: no fake
         # token generation; the chunking is transport only)
@@ -326,6 +337,11 @@ async def chat(req: Request, body: ChatBody):
             "search_mode": result.get("search_mode"),
             "auto_filled": result.get("auto_filled") or None,
             "demo_mode": result.get("demo_mode", settings.demo_mode),
+            "agents_run": result.get("agents_run") or [],
+            "agent_trace": result.get("agent_trace") or [],
+            "tracking": result.get("tracking"),
+            "negotiation_advice": result.get("negotiation_advice"),
+            "quote": result.get("quote") or None,
         }
         yield json.dumps(payload) + "\n"
 
@@ -340,6 +356,9 @@ def voice_intake_start(body: VoiceStartBody, user_id: str = Depends(require_user
                        auth: tuple[str, str] = Depends(require_token)):
     """Start a voice intake session for the current user (shipper or trucker)."""
     _check_rate_limit(user_id, "voice", 60)
+    # Read-only voice flows can start with a UX role hint. Write commits in
+    # VoiceSession verify the role against the server-side profile before
+    # writing; the hint is never authorization by itself.
     session = voice_sessions.new(user_id, body.role, body.mode, body.language, token=auth[1])
     ask = session.first_ask()
     resp = session.response(get_provider().name)
@@ -569,6 +588,7 @@ class DishaChatBody(BaseModel):
     # history and pathname are accepted for compatibility and ignored.
     lang: Optional[str] = Field(default=None, max_length=8)
     role: Optional[str] = Field(default=None, max_length=16)
+    idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
 
 class DishaApproveBody(BaseModel):
@@ -615,7 +635,7 @@ def _lookup_disha_role(user_id: str, token: Optional[str] = None) -> Optional[st
         try:
             rest = getattr(get_store(token), "_rest", None)
             if callable(rest):
-                rows = rest("profiles", {"id": f"eq.{user_id}", "select": "user_type", "limit": "1"})
+                rows = rest("user_profiles", {"id": f"eq.{user_id}", "select": "user_type", "limit": "1"})
                 if rows:
                     role = _disha_role_from_profile(rows[0])
                     if role:
@@ -753,7 +773,7 @@ def _disha_map_pending_action(pending_action, action_id: str) -> Optional[dict]:
     elif raw_type in ("create_shipment_request", "create_request", "create_load", "create_shipment"):
         mapped_type = "post_load"
     elif raw_type in ("create_transporter_offer", "send_offer", "create_offer",
-                      "accept_offer", "confirm_request", "create_trip"):
+                      "accept_offer", "reject_offer", "confirm_request", "create_trip"):
         mapped_type = "post_trip"
     elif "trip" in raw_type or "offer" in raw_type or "transporter" in raw_type:
         mapped_type = "post_trip"
@@ -791,7 +811,8 @@ async def disha_chat(body: DishaChatBody, user_id: str = Depends(require_user),
     # conversation routing only (never authorization).
     role_hint = _lookup_disha_role(user_id, token) or body.role
     try:
-        result = await asyncio.to_thread(service.chat, token, body.message, thread_id, body.lang, role_hint)
+        _chat_kwargs = {"idempotency_key": body.idempotency_key} if body.idempotency_key else {}
+        result = await asyncio.to_thread(service.chat, token, body.message, thread_id, body.lang, role_hint, **_chat_kwargs)
     except HTTPException as exc:
         return _disha_error_response(exc.status_code, str(exc.detail))
     except Exception as exc:
@@ -837,6 +858,8 @@ async def disha_chat(body: DishaChatBody, user_id: str = Depends(require_user),
             "shipments": shipments,
             "pending_action": pending_action,
             "approval_required": approval_required,
+            "agents_run": result.get("agents_run") or [],
+            "quote": result.get("quote") or None,
             "requestId": request_id,
             "type": "done",
         }) + "\n"
@@ -968,9 +991,11 @@ def market_search_trips(body: SearchBody, user_id: str = Depends(require_user),
         "budget_inr": body.budget_inr,
     }
     from .tools.matching import rank_candidates
-    candidates = rank_candidates(rows, intent, "find_truck")
+    is_demo = bool(getattr(store, "is_demo_store", True))
+    candidates = rank_candidates(rows, intent, "find_truck", is_demo=is_demo)
     return {"candidates": candidates, "count": len(candidates),
-            "is_demo": True, "source": "synthetic_seed_data"}
+            "is_demo": is_demo,
+            "source": "synthetic_seed_data" if is_demo else "live"}
 
 
 @app.get("/portal/shipper/requests")
@@ -983,6 +1008,7 @@ def shipper_requests(user_id: str = Depends(require_user), auth: tuple[str, str]
 def trucker_shipments(user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
     store = get_store(auth[1])
     rows = store.get_pending_shipments()
+    is_demo_board = bool(getattr(store, "is_demo_store", True))
     # Neutral scoring for browsing (route match only to the corridor)
     enriched = []
     from .tools.matching import score_candidate
@@ -995,12 +1021,12 @@ def trucker_shipments(user_id: str = Depends(require_user), auth: tuple[str, str
              "budget_inr": row.get("budget_inr"), "pickup_date": row.get("pickup_date")},
             "find_load",
         )
-        item = {k: v for k, v in dict(row).items() if not k.endswith("_user_id")}
+        item = strip_owner_identifiers(dict(row))
         item["score"] = scored["total_score"]
         item["factors"] = scored["factors"]
         item["explanation"] = scored["explanation"]
-        item["is_demo"] = True
-        item["source"] = "synthetic_seed_data"
+        item["is_demo"] = is_demo_board
+        item["source"] = "synthetic_seed_data" if is_demo_board else "live"
         enriched.append(item)
     enriched.sort(key=lambda r: r["score"], reverse=True)
     return {"shipments": enriched}
@@ -1009,7 +1035,89 @@ def trucker_shipments(user_id: str = Depends(require_user), auth: tuple[str, str
 @app.get("/portal/trucker/offers")
 def trucker_offers(user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
     store = get_store(auth[1])
-    return {"offers": store.get_user_offers(user_id)}
+    # Keep the caller's own transporter id (self-identifier, part of the
+    # established response contract); production rows also carry the
+    # counterparty shipper id, which must never be exposed to the trucker.
+    return {"offers": [
+        {k: v for k, v in dict(o).items() if k not in ("shipper_id", "shipper_user_id")}
+        for o in store.get_user_offers(user_id)
+    ]}
+
+
+@app.get("/portal/shipper/offers")
+def shipper_offers(user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    """Offers placed on the signed-in shipper's own requests (for portal
+    accept/reject/counter buttons). Counterparty user ids are stripped.
+
+    Includes offers on seeded/demo shipments owned by the shipper as well as
+    chat-created requests, so discovery-linked offers are actionable here.
+    """
+    store = get_store(auth[1])
+    out = []
+    seen: set[str] = set()
+
+    def _append_offers(parent: dict) -> None:
+        for offer in store.get_request_offers(parent["id"]):
+            oid = offer.get("id")
+            if oid in seen:
+                continue
+            seen.add(oid)
+            item = strip_owner_identifiers(dict(offer))
+            item["origin_city"] = parent.get("origin_city")
+            item["destination_city"] = parent.get("destination_city")
+            item["goods"] = parent.get("goods")
+            out.append(item)
+
+    for req in store.get_user_requests(user_id):
+        _append_offers(req)
+    if hasattr(store, "get_user_shipments"):
+        for ship in store.get_user_shipments(user_id):
+            _append_offers(ship)
+    return {"offers": out}
+
+
+class PortalCounterBody(BaseModel):
+    price_inr: float = Field(gt=0)
+
+
+def _portal_offer_action(tool_name: str, offer_id: str, user_id: str, token: str, args: dict):
+    """Run a marketplace write tool from the portal.
+
+    The tool layer re-checks completed-profile role and request ownership,
+    so these direct endpoints are as safe as the chat approval path: the
+    button click in the portal is the user's explicit confirmation.
+    """
+    from .context import clear_request_context, set_request_context
+    from .tools.registry import get_tool as _get_tool
+
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
+    set_request_context(user_id, token)
+    try:
+        result = _get_tool(tool_name).run(get_store(token), args)
+    finally:
+        clear_request_context()
+    if not result.ok:
+        status_code = 403 if "only the shipper" in (result.error or "") or "profile" in (result.error or "") else 400
+        raise HTTPException(status_code=status_code, detail=result.error or "action failed")
+    return {"ok": True, "tool": tool_name, "offer_id": offer_id, "result": result.data}
+
+
+@app.post("/portal/offers/{offer_id}/accept")
+def portal_accept_offer(offer_id: str, user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    return _portal_offer_action("accept_offer", offer_id, user_id, auth[1], {"offer_id": offer_id})
+
+
+@app.post("/portal/offers/{offer_id}/reject")
+def portal_reject_offer(offer_id: str, user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    return _portal_offer_action("reject_offer", offer_id, user_id, auth[1], {"offer_id": offer_id})
+
+
+@app.post("/portal/offers/{offer_id}/counter")
+def portal_counter_offer(offer_id: str, body: PortalCounterBody, user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    return _portal_offer_action(
+        "counter_offer", offer_id, user_id, auth[1],
+        {"offer_id": offer_id, "price_inr": body.price_inr},
+    )
 
 
 @app.get("/portal/notifications")
@@ -1043,8 +1151,11 @@ def tracking_status(request_id: str, user_id: str = Depends(require_user), auth:
             raise HTTPException(status_code=403, detail="not authorized to track this request")
     # Owner id was fetched only for the check above; never return it.
     public_status = {k: v for k, v in status.items() if k != "shipper_user_id"}
-    return {"request": public_status, "is_demo": settings.demo_mode,
-            "source": "synthetic_seed_data" if settings.demo_mode else "live"}
+    # Label from the store, not the LLM mode: a keyless run against SQLite still
+    # serves synthetic rows even when settings.demo_mode is False.
+    is_demo = bool(getattr(store, "is_demo_store", True))
+    return {"request": public_status, "is_demo": is_demo,
+            "source": "synthetic_seed_data" if is_demo else "live"}
 
 
 @app.get("/api/tracking/{request_id}/milestones")
@@ -1052,16 +1163,30 @@ def tracking_milestones(request_id: str, user_id: str = Depends(require_user), a
     """Get milestone history for a shipment request's trip."""
     store = get_store(auth[1])
     req = store.get_request(request_id)
+    if req is None and hasattr(store, "get_shipment"):
+        req = store.get_shipment(request_id)
     if req is None:
         raise HTTPException(status_code=404, detail="request not found")
     # Same role-based visibility as tracking_status
+    offers = store.get_request_offers(request_id)
     if req.get("shipper_user_id") and req["shipper_user_id"] != user_id:
-        offers = store.get_request_offers(request_id)
         has_offer = any(o.get("transporter_user_id") == user_id for o in offers)
         if not has_offer:
             raise HTTPException(status_code=403, detail="not authorized to view milestones")
+    # Milestones key on trips, requests have no trip_id column: resolve via
+    # the accepted offer's trip first, then any offer carrying a trip link.
     trip_id = req.get("trip_id")
-    milestones = store.get_milestones(trip_id) if trip_id else []
+    if not trip_id:
+        accepted = next(
+            (o for o in offers if str(o.get("status") or "").lower() == "accepted" and o.get("trip_id")),
+            None,
+        )
+        linked = accepted or next((o for o in offers if o.get("trip_id")), None)
+        trip_id = linked.get("trip_id") if linked else None
+    try:
+        milestones = store.get_milestones(trip_id) if trip_id else []
+    except Exception:  # noqa: BLE001 - live milestones table may not exist yet
+        milestones = []
     return {"request_id": request_id, "trip_id": trip_id, "milestones": milestones}
 
 
@@ -1084,7 +1209,8 @@ def tracking_record_milestone(
     trip = store.get_trip(trip_id) if hasattr(store, "get_trip") else None
     if trip is None:
         raise HTTPException(status_code=404, detail="trip not found")
-    if trip.get("transporter_user_id") not in (None, user_id):
+    # Fail closed: a trip with no recorded owner must not be writable by anyone.
+    if not trip.get("transporter_user_id") or trip["transporter_user_id"] != user_id:
         raise HTTPException(status_code=403, detail="only the trip's transporter can record milestones")
     return store.record_milestone(trip_id, user_id, body.milestone, body.note)
 

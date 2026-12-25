@@ -60,6 +60,13 @@ def verify_token(token: str) -> TokenClaims:
     """Verify a Clerk->Supabase JWT. Raises HTTPException 401 on any failure."""
     if not token:
         _reject("missing bearer token")
+    # Defense in depth: production must never degrade to signature-only
+    # verification if settings were mutated after startup validation.
+    if settings.environment == "production" and (
+        not (settings.clerk_expected_issuer or "").strip()
+        or not (settings.clerk_expected_audience or "").strip()
+    ):
+        _reject("production issuer/audience not configured")
     try:
         payload = jwt.decode(
             token,

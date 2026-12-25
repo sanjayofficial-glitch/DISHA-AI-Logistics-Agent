@@ -142,12 +142,28 @@ def test_trucker_post_trip_flow(client):
         return reply, done
 
     reply1, done1 = chat("Meri trip post karo")
-    assert "Loading kahan se hai" in reply1
+    assert "kahan se chalegi" in reply1
     reply2, done2 = chat("Rourkela")
-    assert "Delivery kahan tak hai" in reply2
+    assert "kahan tak jayegi" in reply2
     reply3, done3 = chat("Delhi")
-    assert done3["approval_required"] is True
-    assert done3["pending_action"]["type"] == "create_trip"
+    # Live trips cannot post without vehicle details, capacity, date, and
+    # rate, so DISHA must ask for each instead of staging a trip that would
+    # fail at execution.
+    assert done3["approval_required"] is False
+    assert "gaadi" in reply3.lower() or "vehicle" in reply3.lower()
+    reply4, done4 = chat("open body")
+    assert done4["approval_required"] is False
+    assert "number" in reply4.lower()
+    reply5, done5 = chat("OD02XY9999")
+    assert done5["approval_required"] is False
+    reply6, done6 = chat("10 tonne khali hai")
+    assert done6["approval_required"] is False
+    reply7, done7 = chat("kal")
+    assert done7["approval_required"] is False
+    reply8, done8 = chat("3000 rupees per tonne")
+    assert done8["approval_required"] is True
+    assert done8["pending_action"]["type"] == "create_trip"
+    assert done8["pending_action"]["payload"]["vehicle_number"] == "OD02XY9999"
 
 
 def test_role_mismatch_shipper_saying_loads_gets_load_flow(client):

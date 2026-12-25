@@ -15,6 +15,16 @@ DEMO_USERS = {
     "demo-shipper-02": "Demo Shipper 02",
 }
 
+# Completed onboarding profiles for demo accounts. These are synthetic test
+# identities and make the role gate explicit for local demos and tests.
+DEMO_PROFILES = {
+    "demo-shipper-01": {"role": "shipper", "display_name": "Demo Shipper 01", "base_city": "rourkela"},
+    "demo-shipper-02": {"role": "shipper", "display_name": "Demo Shipper 02", "base_city": "ranchi"},
+    "demo-transporter-01": {"role": "trucker", "display_name": "Demo Transporter 01", "base_city": "rourkela"},
+    "demo-transporter-02": {"role": "trucker", "display_name": "Demo Transporter 02", "base_city": "ranchi"},
+    "demo-trucker-01": {"role": "trucker", "display_name": "Demo Trucker 01", "base_city": "rourkela"},
+}
+
 
 def _date(days_from_today: int) -> str:
     return (dt.date.today() + dt.timedelta(days=days_from_today)).isoformat()

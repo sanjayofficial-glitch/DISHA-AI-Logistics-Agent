@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { chat, approve, reject, myOffers, truckerShipments, Shipment, Offer, ApiError, OnboardingProfile, PendingAction } from "../lib/api";
 import { DemoBadge } from "./DemoBadge";
 import { GlassCard } from "./ui/GlassCard";
+import { NotificationsPanel } from "./NotificationsPanel";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusPill } from "./ui/StatusPill";
 import { ApprovalCard } from "./ui/ApprovalCard";
@@ -90,27 +91,6 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
     }
   }
 
-  async function acceptOffer(o: Offer) {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const { done } = await chat(`accept offer ${o.id}`);
-      if (done.status === "approval_required" && done.pending_action) {
-        setStatusLine(`Approval required: ${done.pending_action.summary}. Nothing written yet — click Approve to confirm.`);
-        setPendingAction(done.pending_action);
-        setPendingThreadId(done.thread_id);
-      } else {
-        setStatusLine(done.reply ?? "Done.");
-      }
-      await refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "accept failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function onApprovePending() {
     if (!pendingThreadId || busy) return;
     setBusy(true);
@@ -146,6 +126,7 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
   }
 
   return (
+    <>
     <div className="grid lg:grid-cols-2 gap-6">
       <GlassCard className="p-5">
         <div className="flex items-center gap-2 mb-4">
@@ -268,14 +249,9 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
                 </div>
                 <div className="flex flex-col items-end gap-2">
                   <StatusPill status={o.status} />
+                  {o.request_status && <StatusPill status={o.request_status} />}
                   {o.status === "pending" && (
-                    <button
-                      onClick={() => acceptOffer(o)}
-                      disabled={busy}
-                      className="press flex items-center gap-1 text-xs px-2.5 py-1.5 min-h-[44px] rounded-lg bg-emerald-600/20 border border-emerald-600/40 text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-40"
-                    >
-                      Accept offer
-                    </button>
+                    <span className="text-[10px] text-slate-500">Awaiting shipper decision</span>
                   )}
                 </div>
               </div>
@@ -284,5 +260,7 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
         </div>
       </GlassCard>
     </div>
+    <NotificationsPanel />
+    </>
   );
 }

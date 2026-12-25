@@ -9,6 +9,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+from ..db.interface import strip_owner_identifiers
+
 W_ROUTE = 0.35
 W_CAPACITY = 0.25
 W_PRICE = 0.20
@@ -129,8 +131,15 @@ def score_candidate(row: dict, intent: dict, mode: str) -> dict:
     }
 
 
-def rank_candidates(rows: list[dict], intent: dict, mode: str) -> list[dict]:
-    """Rank rows by total score, each with per-factor explanation."""
+def rank_candidates(rows: list[dict], intent: dict, mode: str,
+                    is_demo: bool = True) -> list[dict]:
+    """Rank rows by total score, each with per-factor explanation.
+
+    `is_demo` comes from the store (`store.is_demo_store`): rows served out of
+    the local SQLite seed database are synthetic, rows from Supabase are not.
+    Defaults to True so an unlabelled caller can never over-claim live data.
+    """
+    source = "synthetic_seed_data" if is_demo else "live"
     out = []
     for row in rows:
         scored = score_candidate(row, intent, mode)
@@ -144,13 +153,14 @@ def rank_candidates(rows: list[dict], intent: dict, mode: str) -> list[dict]:
             "explanation": scored["explanation"],
             # Never ship counterparty owner ids to searchers: they are
             # personal identifiers and the targeting handles for IDORs.
+            # strip_owner_identifiers covers both SQLite (*_user_id) and
+            # production Supabase (shipper_id/trucker_id) key shapes.
             "extra": {
-                k: v for k, v in row.items()
+                k: v for k, v in strip_owner_identifiers(row).items()
                 if k not in ("origin_city", "destination_city", "id")
-                and not k.endswith("_user_id")
             },
-            "is_demo": True,
-            "source": "synthetic_seed_data",
+            "is_demo": is_demo,
+            "source": source,
         }
         out.append(candidate)
     out.sort(key=lambda c: c["total_score"], reverse=True)

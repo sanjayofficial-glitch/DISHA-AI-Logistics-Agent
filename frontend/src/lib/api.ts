@@ -121,6 +121,36 @@ export interface ChatDone {
   candidates: Candidate[];
   search_mode?: string | null;
   demo_mode: boolean;
+  agents_run?: string[];
+  agent_trace?: Array<{ agent: string; status?: string | null; contract_violations?: string[] }>;
+  tracking?: {
+    found: boolean;
+    request_id?: string;
+    status?: string;
+    source?: string;
+    last_milestone?: string | null;
+    last_update_at?: string | null;
+    gps?: { lat: number | null; lng: number | null; updated_at?: string | null } | null;
+  } | null;
+  negotiation_advice?: {
+    kind?: string;
+    position?: string;
+    reference_total_inr?: number | null;
+    your_price_inr?: number | null;
+    current_offer_inr?: number | null;
+    your_counter_inr?: number | null;
+    requires_approval?: boolean;
+    suggestion?: { suggested_price_inr?: number };
+  } | null;
+  quote?: {
+    estimated_price_inr: number;
+    confidence?: string;
+    price_classification?: string;
+    label?: string;
+    currency?: string;
+    pricing_type?: string;
+    price_breakdown?: Record<string, unknown>;
+  } | null;
 }
 
 export interface PendingAction {
@@ -144,10 +174,14 @@ export interface Candidate {
 }
 
 /** POST /chat and collect the ndjson stream. */
-export async function chat(message: string, threadId?: string): Promise<{ chunks: string[]; done: ChatDone }> {
+export async function chat(message: string, threadId?: string, idempotencyKey?: string): Promise<{ chunks: string[]; done: ChatDone }> {
   const res = await request("/chat", {
     method: "POST",
-    body: JSON.stringify({ message, thread_id: threadId ?? null }),
+    body: JSON.stringify({
+      message,
+      thread_id: threadId ?? null,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+    }),
   });
   if (!res.ok) throw new ApiError(res.status, res.statusText);
   const text = await res.text();
@@ -268,10 +302,32 @@ export interface Offer {
   goods?: string;
   weight_tonnes?: number;
   pickup_date?: string;
+  request_status?: string;
 }
+
 
 export async function myOffers(): Promise<Offer[]> {
   return (await apiJson<{ offers: Offer[] }>("/portal/trucker/offers")).offers;
+}
+
+/** Offers on the signed-in shipper's own requests (portal actions). */
+export async function myShipperOffers(): Promise<Offer[]> {
+  return (await apiJson<{ offers: Offer[] }>("/portal/shipper/offers")).offers;
+}
+
+export async function acceptShipperOffer(offerId: string) {
+  return apiJson(`/portal/offers/${encodeURIComponent(offerId)}/accept`, { method: "POST" });
+}
+
+export async function rejectShipperOffer(offerId: string) {
+  return apiJson(`/portal/offers/${encodeURIComponent(offerId)}/reject`, { method: "POST" });
+}
+
+export async function counterShipperOffer(offerId: string, priceInr: number) {
+  return apiJson(`/portal/offers/${encodeURIComponent(offerId)}/counter`, {
+    method: "POST",
+    body: JSON.stringify({ price_inr: priceInr }),
+  });
 }
 
 export interface NotificationRow {

@@ -31,6 +31,8 @@ def test_production_with_secret_disables_demo_login():
         _env_file=None,
         environment="production",
         supabase_jwt_secret="x" * 40,
+        clerk_expected_issuer="https://example.clerk.accounts.dev",
+        clerk_expected_audience="authenticated",
     )
     assert s.demo_login_enabled is False
     assert s.jwt_secret == "x" * 40

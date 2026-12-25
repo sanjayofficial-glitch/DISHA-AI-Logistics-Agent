@@ -258,6 +258,44 @@ class DemoProvider(BaseProvider):
                 intent["summary"] = f"Save memory: {fact}"
                 return intent
 
+        _vn = re.search(r"\b([A-Z]{2})\s?-?\s?(\d{2})\s?-?\s?([A-Z]{1,3})\s?-?\s?(\d{4})\b", message.upper())
+        if _vn:
+            intent["vehicle_number"] = "".join(_vn.groups())
+
+        if (
+            "counter offer" in text
+            or "counteroffer" in text
+            or "counter at" in text
+            or "counter the offer" in text
+        ):
+            offer_id = _extract_any_id(text)
+            price = _extract_budget(text)
+            if not offer_id or not offer_id.startswith("OFF-") or price is None:
+                intent["action"] = "counter_offer"
+                intent["clarification"] = "Which offer should I counter, and at what price in rupees?"
+                return intent
+            intent["action"] = "counter_offer"
+            intent["offer_id"] = offer_id
+            intent["budget_inr"] = price
+            intent["summary"] = f"Counter offer {offer_id} at ₹{int(price):,}"
+            return intent
+
+        if (
+            "reject offer" in text
+            or "decline offer" in text
+            or "reject the offer" in text
+            or "decline the offer" in text
+        ):
+            offer_id = _extract_any_id(text)
+            if not offer_id or not offer_id.startswith("OFF-"):
+                intent["action"] = "reject_offer"
+                intent["clarification"] = "Which offer should I reject? Please give the offer id (e.g. OFF-XXXX)."
+                return intent
+            intent["action"] = "reject_offer"
+            intent["offer_id"] = offer_id
+            intent["summary"] = f"Reject offer {offer_id}"
+            return intent
+
         if "accept offer" in text or "accept the offer" in text:
             offer_id = _extract_any_id(text)
             if not offer_id or not offer_id.startswith("OFF-"):
@@ -292,6 +330,35 @@ class DemoProvider(BaseProvider):
             if price:
                 intent["budget_inr"] = price
             intent["summary"] = f"Send offer on request {req_id}" + (f" at ₹{int(price):,}" if price else "")
+            return intent
+
+        _milestone_patterns = (
+            (("pickup ho gaya", "pickup done", "picked up", "pickup complete"), "picked_up"),
+            (("loading ho gaya", "load ho gaya", "loading done", "loaded the truck"), "loaded"),
+            (("delivery complete", "delivery ho gaya", "delivered", "pahuch gaya", "pahunch gaya"), "delivered"),
+        )
+        _milestone_label = next(
+            (label for keys, label in _milestone_patterns if any(k in text for k in keys)),
+            None,
+        )
+        _milestone_generic = any(
+            k in text for k in ("trip update", "update trip", "update my trip", "milestone")
+        )
+        if _milestone_label or _milestone_generic:
+            if not _milestone_label:
+                intent["action"] = "update_milestone"
+                intent["clarification"] = "What update should I record for that trip, for example loaded, picked up, or delivered?"
+                return intent
+            trip_id = _extract_any_id(text)
+            if not trip_id or not trip_id.startswith("TRIP-"):
+                intent["action"] = "update_milestone"
+                intent["milestone"] = _milestone_label
+                intent["clarification"] = "Which trip should I update? Please give the trip id (e.g. TRIP-XXXX)."
+                return intent
+            intent["action"] = "update_milestone"
+            intent["trip_id"] = trip_id
+            intent["milestone"] = _milestone_label
+            intent["summary"] = f"Record '{_milestone_label}' update on trip {trip_id}"
             return intent
 
         if "track" in text:

@@ -72,7 +72,7 @@ def test_onboarding_complete_creates_profile_and_facts(client):
 
 
 def test_onboarding_profile_get(client):
-    tok = demo_token("demo-shipper-01")
+    tok = demo_token("fresh-shipper-01")
     r = client.get("/api/onboarding/profile", headers=auth_headers(tok))
     assert r.status_code == 200
     assert r.json()["profile"] is None
@@ -152,7 +152,7 @@ def test_chat_autofills_cargo_and_weight_from_profile(client):
 
 
 def test_chat_without_profile_unchanged(client):
-    tok = demo_token("demo-shipper-02")  # no profile
+    tok = demo_token("fresh-shipper-02")  # no profile
     r = client.post("/chat", json={"message": "find truck to Ranchi 8 ton tomorrow"},
                     headers=auth_headers(tok))
     done = [m for m in _parse_stream(r) if m["type"] == "done"][0]

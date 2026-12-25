@@ -9,7 +9,7 @@ import re
 
 from ..geo import find_cities_in_text
 from ..providers import DemoProvider, complete_with_waterfall
-from .lifecycle import _money_in_message, _requested_count, _selection_index
+from .lifecycle import _money_in_message, _requested_count, _selection_index, ls04_quote_agent
 from ..state import DishaState
 from ._shared import (
     SYSTEM_PROMPT,
@@ -28,10 +28,13 @@ from ._shared import (
 
 INTENT_PROMPT = """Extract a structured intent from the user's freight request.
 Return ONLY a JSON object with these fields:
-{"action": "find_truck"|"find_load"|"create_request"|"create_trip"|"send_offer"|"accept_offer"|"confirm_request"|"remember"|"track"|"help"|"chat",
+{"action": "find_truck"|"find_load"|"create_request"|"create_trip"|"send_offer"|"accept_offer"|"reject_offer"|"counter_offer"|"confirm_request"|"update_milestone"|"remember"|"track"|"help"|"chat",
   "origin": str|null, "destination": str|null, "goods": str|null,
   "weight_tonnes": number|null, "vehicle_type": str|null,
   "pickup_date": "YYYY-MM-DD"|null, "budget_inr": number|null,
+  "dimensions": str|null, "handling_instructions": str|null, "time_window": str|null,
+  "flexible_stops": str|null, "vehicle_number": str|null,
+  "milestone": str|null, "note": str|null,
   "request_id": str|null, "offer_id": str|null, "trip_id": str|null,
   "fact_text": str|null, "clarification": str|null,
   "summary": str}
@@ -57,8 +60,8 @@ def _parse_intent(text: str) -> dict | None:
     if not isinstance(data, dict) or "action" not in data:
         return None
     allowed = {"find_truck", "find_load", "create_request", "create_trip", "send_offer",
-               "accept_offer", "confirm_request", "remember", "track",
-               "help", "chat"}
+               "accept_offer", "reject_offer", "counter_offer", "confirm_request", "update_milestone",
+               "remember", "track", "help", "chat"}
     if data["action"] not in allowed:
         return None
     return data
@@ -390,28 +393,82 @@ def coordinate(state: DishaState) -> DishaState:
         return state
 
     # Build the pending action (write) — never executed without approval.
-    if action in ("create_request", "create_trip", "send_offer", "accept_offer", "confirm_request"):
-        tool, payload = _action_payload(action, state["intent"])
+    if action in ("create_request", "create_trip", "send_offer", "accept_offer", "reject_offer", "counter_offer", "confirm_request", "update_milestone"):
+        tool, payload = _action_payload(action, state["intent"], state.get("idempotency_key") or None)
         # Never stage an empty write for approval: it can only fail and loop.
         _missing_msg = {
             "accept_offer": ("Which offer should I accept? Please give the offer id (e.g. OFF-XXXX).",
                              "Kaun sa offer accept karun? Offer id batayein (jaise OFF-XXXX)."),
+            "reject_offer": ("Which offer should I reject? Please give the offer id (e.g. OFF-XXXX).",
+                             "Kaun sa offer reject karun? Offer id batayein (jaise OFF-XXXX)."),
+            "counter_offer": ("Which offer should I counter, and at what price in rupees?",
+                              "Kaun se offer par kitne rupaye ka counter dun?"),
             "confirm_request": ("Which request should I confirm? Please give the request id (e.g. REQ-XXXX).",
                                 "Kaun si request confirm karun? Request id batayein (jaise REQ-XXXX)."),
             "send_offer": ("Which load should I offer on, and at what price in rupees?",
                            "Kis load par kitne rupaye ka offer dun? Load aur price batayein."),
-            "create_request": ("Where is pickup (loading city)? And delivery city?",
-                               "Loading kahan se hai? Aur delivery kahan tak hai?"),
+            "create_request": ("Where is pickup (loading city), delivery city, and how many tonnes?",
+                               "Loading kahan se hai, delivery kahan tak hai, aur kitne tonne hain?"),
             "create_trip": ("Where will your truck start from? Tell me the city.",
                             "Aapki truck kahan se chalegi? Sheher batayein."),
+            "update_milestone": ("Which trip should I update? Please give the trip id (e.g. TRIP-XXXX).",
+                                 "Kaun si trip update karun? Trip id batayein (jaise TRIP-XXXX)."),
         }
         _empty = {
             "accept_offer": not payload.get("offer_id"),
+            "reject_offer": not payload.get("offer_id"),
+            "counter_offer": not payload.get("offer_id") or payload.get("price_inr") is None,
             "confirm_request": not payload.get("request_id"),
             "send_offer": not payload.get("request_id") or payload.get("price_inr") is None,
-            "create_request": not payload.get("origin") or not payload.get("destination"),
+            "create_request": (
+                not payload.get("origin")
+                or not payload.get("destination")
+                or payload.get("weight_tonnes") is None
+            ),
             "create_trip": not payload.get("origin"),
+            "update_milestone": not payload.get("trip_id") or not payload.get("milestone"),
         }
+        # Live-required fields must be collected BEFORE staging. Staging a
+        # trip without a vehicle number (or a load without goods/date) and
+        # failing only at execution teaches users the agent cannot be
+        # trusted; ask for the first missing field here instead, one at a
+        # time, and let the multi-turn merge fill the rest.
+        _required_fields = {
+            "create_request": (
+                ("origin", "pickup city", "pickup wala sheher"),
+                ("destination", "delivery city", "delivery wala sheher"),
+                ("goods", "goods description", "kya bhejna hai"),
+                ("weight_tonnes", "weight in tonnes", "kitne tonne hain"),
+                ("pickup_date", "pickup date", "pickup ki date"),
+            ),
+            "create_trip": (
+                ("origin", "starting city", "truck kahan se chalegi"),
+                ("destination", "destination city", "truck kahan tak jayegi"),
+                ("vehicle_type", "vehicle type", "kaunsi gaadi hai"),
+                ("vehicle_number", "vehicle number", "gaadi ka number"),
+                ("capacity_tonnes", "available capacity in tonnes", "kitni jagah khali hai, tonnes me"),
+                ("departure_date", "departure date", "kab chalegi"),
+                ("price_per_tonne", "rate per tonne in rupees", "per tonne rate kitna hai"),
+            ),
+        }
+        _first_missing = None
+        for _field, _en_label, _hi_label in _required_fields.get(action, ()):
+            _val = payload.get(_field)
+            if _val is None or (isinstance(_val, str) and not _val.strip()):
+                _first_missing = (_field, _en_label, _hi_label)
+                break
+        if _first_missing is not None:
+            _field, _en_label, _hi_label = _first_missing
+            state["status"] = "needs_input"
+            state["pending_action"] = None
+            state["approval_required"] = False
+            state["reply"] = bi(
+                state,
+                f"I need the {_en_label} before I can prepare that. What is the {_en_label}?",
+                f"Ye banane se pehle mujhe {_hi_label} chahiye. {_hi_label} batayein?",
+            )
+            _emit(state["thread_id"], state["user_id"], "coordinate", "needs_input", f"{action} missing {_field}")
+            return state
         if _empty.get(action):
             _en, _hi = _missing_msg[action]
             state["status"] = "needs_input"
@@ -436,24 +493,38 @@ def coordinate(state: DishaState) -> DishaState:
             f"Mai taiyaar hu: {summary}{auto_note}. "
             "Abhi kuch likha nahi gaya hai. Aage badhne ke liye approve kijiye, "
             "ya cancel karne ke liye reject kijiye.")
+        if action == "create_request":
+            # Attach the fixture-based indicative estimate to the staged
+            # response so the shipper sees DISHA's number before approving.
+            # Distinct from transporter-listed rates on candidate cards.
+            ls04_quote_agent(state)
         _emit(state["thread_id"], state["user_id"], "coordinate", "approval_required",
               f"{tool} prepared ({summary}{auto_note})",
               llm_provider=state.get("llm_provider"), demo_mode=state.get("demo_mode"))
     return state
 
 
-def _action_payload(action: str, intent: dict) -> tuple[str, dict]:
+def _action_payload(action: str, intent: dict, idempotency_key: str | None = None) -> tuple[str, dict]:
     if action == "create_request":
+        weight = intent.get("weight_tonnes")
+        if weight is None:
+            weight = intent.get("weight_tons")
         return (
             "create_shipment_request",
             {
                 "origin": intent.get("origin") or "",
                 "destination": intent.get("destination") or "",
                 "goods": intent.get("goods") or "",
-                "weight_tonnes": intent.get("weight_tonnes") or 1.0,
+                "weight_tonnes": weight,
                 "vehicle_type": intent.get("vehicle_type") or "",
                 "pickup_date": intent.get("pickup_date") or "",
+                "pickup_address": intent.get("pickup_address") or "",
+                "delivery_address": intent.get("delivery_address") or "",
+                "dimensions": intent.get("dimensions") or "",
+                "handling_instructions": intent.get("handling_instructions") or "",
+                "time_window": intent.get("time_window") or "",
                 "budget_inr": intent.get("budget_inr"),
+                "idempotency_key": idempotency_key,
             },
         )
     if action == "create_trip":
@@ -463,9 +534,11 @@ def _action_payload(action: str, intent: dict) -> tuple[str, dict]:
                 "origin": intent.get("origin") or "",
                 "destination": intent.get("destination") or "",
                 "vehicle_type": intent.get("vehicle_type") or intent.get("truck_type") or "",
+                "vehicle_number": intent.get("vehicle_number") or "",
                 "capacity_tonnes": intent.get("weight_tonnes") or intent.get("weight_tons") or intent.get("capacity_tonnes"),
                 "departure_date": intent.get("pickup_date") or intent.get("departure_date") or "",
                 "price_per_tonne": intent.get("budget_inr") or intent.get("price_per_tonne"),
+                "flexible_stops": intent.get("flexible_stops") or "",
             },
         )
     if action == "send_offer":
@@ -476,8 +549,23 @@ def _action_payload(action: str, intent: dict) -> tuple[str, dict]:
         )
     if action == "accept_offer":
         return ("accept_offer", {"offer_id": intent.get("offer_id") or ""})
+    if action == "reject_offer":
+        return ("reject_offer", {"offer_id": intent.get("offer_id") or ""})
+    if action == "counter_offer":
+        price = intent.get("price_inr")
+        if price is None:
+            price = intent.get("counter_price_inr")
+        if price is None:
+            price = intent.get("budget_inr")
+        return ("counter_offer", {"offer_id": intent.get("offer_id") or "", "price_inr": price})
     if action == "confirm_request":
         return ("confirm_request", {"request_id": intent.get("request_id") or ""})
+    if action == "update_milestone":
+        return ("record_milestone", {
+            "trip_id": intent.get("trip_id") or "",
+            "milestone": intent.get("milestone") or "",
+            "note": intent.get("note") or "",
+        })
     raise ValueError(f"unknown action {action}")
 
 
@@ -492,8 +580,14 @@ def _action_summary(action: str, payload: dict) -> str:
         return f"send a PENDING offer on request {payload.get('request_id')}"
     if action == "accept_offer":
         return f"accept offer {payload.get('offer_id')}"
+    if action == "reject_offer":
+        return f"reject offer {payload.get('offer_id')}"
+    if action == "counter_offer":
+        return f"counter offer {payload.get('offer_id')} at ₹{payload.get('price_inr')}"
     if action == "confirm_request":
         return f"confirm request {payload.get('request_id')} (booking confirmed)"
+    if action == "update_milestone":
+        return f"record trip update '{payload.get('milestone')}' on trip {payload.get('trip_id')}"
     return action
 
 

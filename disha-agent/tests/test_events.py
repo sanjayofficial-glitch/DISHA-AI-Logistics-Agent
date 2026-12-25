@@ -6,7 +6,7 @@ from .test_chat import test_chat_find_truck_returns_candidates
 def test_events_recorded_per_node(client):
     tok = demo_token("demo-shipper-01")
     r = client.post("/chat", json={
-        "message": "Create a request: from Rourkela to Ranchi, 8 tonnes, tomorrow"},
+        "message": "Create a request: from Rourkela to Ranchi, 8 tonnes, steel, tomorrow"},
         headers=auth_headers(tok))
     import json as _json
     lines = [_json.loads(x) for x in r.text.strip().splitlines() if x.strip()]

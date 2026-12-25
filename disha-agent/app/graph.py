@@ -31,6 +31,7 @@ from .nodes import (
     supervisor,
     understand,
 )
+from .agents import negotiation_agent_node, parallel_matchmaker_node, tracking_agent_node, wrap_node
 from .state import DishaState
 
 _saver: SqliteSaver | None = None
@@ -49,19 +50,23 @@ def _get_saver() -> SqliteSaver:
 
 def _build_graph(checkpointer):
     g = StateGraph(DishaState)
-    g.add_node("supervisor", supervisor)
-    g.add_node("ls01_shipper_intake", ls01_shipper_intake)
-    g.add_node("ls03_address_normalization", ls03_address_normalization)
-    g.add_node("ls05_matchmaker", ls05_matchmaker)
-    g.add_node("ls04_quote_agent", ls04_quote_agent)
-    g.add_node("ls06_booking_confirmation", ls06_booking_confirmation)
-    g.add_node("cargo_compatibility", cargo_compatibility)
+    # Every node runs as an independent agent under its declared state
+    # contract (app/agents.py); the wrapper records the supervisor trace.
+    g.add_node("supervisor", wrap_node("supervisor", supervisor))
+    g.add_node("ls01_shipper_intake", wrap_node("ls01_shipper_intake", ls01_shipper_intake))
+    g.add_node("ls03_address_normalization", wrap_node("ls03_address_normalization", ls03_address_normalization))
+    g.add_node("ls05_matchmaker", parallel_matchmaker_node)
+    g.add_node("ls04_quote_agent", wrap_node("ls04_quote_agent", ls04_quote_agent))
+    g.add_node("ls06_booking_confirmation", wrap_node("ls06_booking_confirmation", ls06_booking_confirmation))
+    g.add_node("cargo_compatibility", wrap_node("cargo_compatibility", cargo_compatibility))
+    g.add_node("tracking_agent", tracking_agent_node)
+    g.add_node("negotiation_agent", negotiation_agent_node)
     # Existing nodes retained for general-chat fallback and backward compat
-    g.add_node("understand", understand)
-    g.add_node("discover", discover)
-    g.add_node("rank", rank)
-    g.add_node("coordinate", coordinate)
-    g.add_node("execute", execute)
+    g.add_node("understand", wrap_node("understand", understand))
+    g.add_node("discover", wrap_node("discover", discover))
+    g.add_node("rank", wrap_node("rank", rank))
+    g.add_node("coordinate", wrap_node("coordinate", coordinate))
+    g.add_node("execute", wrap_node("execute", execute))
 
     g.add_edge(START, "supervisor")
 
@@ -83,12 +88,15 @@ def _build_graph(checkpointer):
             return END
         if action in ("find_truck", "find_load"):
             return "ls03_address_normalization"
-        if action in ("create_request", "create_trip", "send_offer", "accept_offer", "confirm_request"):
+        if action in ("create_request", "create_trip", "send_offer", "accept_offer", "reject_offer", "counter_offer", "confirm_request", "update_milestone"):
             return "ls03_address_normalization"
+        if action == "track":
+            return "tracking_agent"
         return END
 
     g.add_conditional_edges("ls01_shipper_intake", route_from_intake, {
         "ls03_address_normalization": "ls03_address_normalization",
+        "tracking_agent": "tracking_agent",
         END: END,
     })
 
@@ -101,17 +109,27 @@ def _build_graph(checkpointer):
             return "ls05_matchmaker"
         if action == "confirm_request":
             return "ls06_booking_confirmation"
-        if action in ("create_request", "create_trip", "send_offer", "accept_offer"):
+        if action in ("send_offer", "accept_offer", "counter_offer"):
+            return "negotiation_agent"
+        if action == "track":
+            return "tracking_agent"
+        if action in ("create_request", "create_trip", "reject_offer", "update_milestone"):
             return "coordinate"
         return END
 
     g.add_conditional_edges("ls03_address_normalization", route_from_normalization, {
         "ls05_matchmaker": "ls05_matchmaker",
         "ls06_booking_confirmation": "ls06_booking_confirmation",
+        "negotiation_agent": "negotiation_agent",
+        "tracking_agent": "tracking_agent",
         "coordinate": "coordinate",
         END: END,
     })
+    g.add_edge("negotiation_agent", "coordinate")
+    g.add_edge("tracking_agent", END)
 
+    # Matchmaker + market context run in parallel inside
+    # parallel_matchmaker_node (app/agents.py); cargo follows after the join.
     g.add_edge("ls05_matchmaker", "cargo_compatibility")
 
     def route_from_compatibility(state):
@@ -149,12 +167,18 @@ def _build_graph(checkpointer):
         action = state.get("intent", {}).get("action")
         if action in ("find_truck", "find_load"):
             return "discover"
-        if action in ("create_request", "send_offer", "accept_offer", "confirm_request"):
+        if action == "track":
+            return "tracking_agent"
+        if action in ("send_offer", "accept_offer", "counter_offer"):
+            return "negotiation_agent"
+        if action in ("create_request", "create_trip", "reject_offer", "confirm_request", "update_milestone"):
             return "coordinate"
         return END
 
     g.add_conditional_edges("understand", after_understand, {
         "discover": "discover",
+        "negotiation_agent": "negotiation_agent",
+        "tracking_agent": "tracking_agent",
         "coordinate": "coordinate",
         END: END,
     })

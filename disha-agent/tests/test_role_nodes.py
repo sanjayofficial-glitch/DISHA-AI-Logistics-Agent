@@ -24,6 +24,7 @@ def test_shipper_create_load_stages_pending_action():
         "destination": "Ranchi",
         "material": "Steel",
         "weight_tons": 15,
+        "pickup_date": "2026-12-30",
     })
     result = shipper_create_load(state)
     assert result["status"] == "approval_required"
@@ -92,16 +93,19 @@ def test_trucker_place_bid_stages_pending_action():
 
 
 def test_trucker_update_milestone_records():
+    # A milestone changes the shipment record, so it stages a pending action
+    # for approval instead of writing immediately.
     state = _state("demo-transporter-01", intent={
         "action": "update_milestone",
         "trip_id": "TRIP-0001",
         "milestone": "loaded",
     })
     result = trucker_update_milestone(state)
-    assert result["status"] == "ok"
-    assert result["milestone"]["trip_id"] == "TRIP-0001"
-    assert result["milestone"]["milestone"] == "loaded"
-    assert result["milestone"]["user_id"] == "demo-transporter-01"
+    assert result["status"] == "approval_required"
+    pa = result["pending_action"]
+    assert pa["type"] == "record_milestone"
+    assert pa["payload"]["trip_id"] == "TRIP-0001"
+    assert pa["payload"]["milestone"] == "loaded"
 
 
 def test_trucker_update_milestone_requires_trip():

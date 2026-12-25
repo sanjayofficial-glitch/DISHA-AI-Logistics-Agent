@@ -16,6 +16,25 @@ def utcnow() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+#: Internal owner identifiers that must never leave the server in responses
+#: shown to the counterparty (search candidates, portal listings). Covers
+#: both DISHA/SQLite key shapes (``shipper_user_id``) and production
+#: Supabase column shapes kept by the adapters (``shipper_id``,
+#: ``trucker_id``). Authorization code keeps using the internal rows; only
+#: serialized responses are stripped.
+OWNER_ID_KEYS = frozenset({"shipper_id", "trucker_id", "transporter_id", "driver_id"})
+
+
+def is_owner_identifier(key: str) -> bool:
+    k = str(key)
+    return k in OWNER_ID_KEYS or k.endswith("_user_id")
+
+
+def strip_owner_identifiers(row: dict) -> dict:
+    """Return a response-safe copy of a store row without owner identifiers."""
+    return {k: v for k, v in dict(row).items() if not is_owner_identifier(k)}
+
+
 def _norm_city(city: str | None) -> str:
     """Strict, safe normalization. Anything non-text becomes '' (never SQL)."""
     if not city or not isinstance(city, str):
@@ -90,6 +109,11 @@ class MilestoneRecord:
 
 class MarketplaceStore(ABC):
     """Abstract marketplace store contract (SQLite default, Supabase optional)."""
+
+    #: True when every row comes from local synthetic seed data. The HTTP layer
+    #: uses this (not just LLM demo mode) to label responses honestly, because a
+    #: keyless run against the SQLite store is still demo data.
+    is_demo_store: bool = True
 
     # -- reads ------------------------------------------------------------
     @abstractmethod
@@ -173,6 +197,42 @@ class MarketplaceStore(ABC):
     @abstractmethod
     def accept_offer(self, offer_id: str) -> dict:
         ...
+
+    @abstractmethod
+    def reject_offer(self, offer_id: str) -> dict:
+        ...
+
+    @abstractmethod
+    def counter_offer(self, offer_id: str, price_inr: float) -> dict:
+        """Shipper counters a pending offer: price changes, still pending
+        a final accept/reject decision by the shipper."""
+        ...
+
+    def get_user_shipments(self, user_id: str) -> list[dict]:
+        """Shipments (seed/demo browse rows) owned by a shipper. Default: none.
+
+        Demo SQLite keeps seeded browse rows in a separate ``shipments`` table
+        from chat-created ``requests``; portal offer listing needs both so an
+        offer placed on a seeded shipment is visible to its shipper.
+        """
+        return []
+
+    def get_idempotent_request(self, user_id: str, idempotency_key: str) -> dict | None:
+        """Return the request previously created for this idempotency key."""
+        return None
+
+    def record_idempotency(self, user_id: str, idempotency_key: str, request_id: str) -> bool:
+        """Persist user+key -> request_id. Returns False when unsupported."""
+        return False
+
+    def get_latest_gps(self, trip_id: str | None = None, driver_id: str | None = None) -> dict | None:
+        """Latest driver GPS row for a trip/driver, when a live source exists.
+
+        Default: no GPS source (demo store). Live implementations read
+        LoadSaathi ``driver_locations`` and must only return rows the
+        caller's JWT is allowed to see (RLS stays the boundary).
+        """
+        return None
 
     @abstractmethod
     def confirm_request(self, request_id: str) -> dict:

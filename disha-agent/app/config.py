@@ -86,6 +86,12 @@ class Settings(BaseSettings):
         "http://localhost:4173",
     ]
 
+    # --- Notifications ------------------------------------------------------
+    # In-app notification rows are always written. When set, each notification
+    # is also POSTed as JSON to this webhook (email/push/WhatsApp providers
+    # subscribe there); empty means in-app rows only, never a fake send claim.
+    notification_webhook_url: str | None = None
+
     # --- Storage ----------------------------------------------------------
     data_dir: Path = Path("data")
     db_path: Path = Path("data/disha.db")
@@ -143,6 +149,28 @@ class Settings(BaseSettings):
                     "LoadSaathi Supabase project into the host secret store; "
                     "never commit it."
                 )
+            # Issuer and audience are mandatory in production: without them
+            # signature+expiry alone would be the only barrier, so a token
+            # minted for a different Clerk instance/project with the same
+            # secret shape could be accepted. Fail closed at startup.
+            issuer = (self.clerk_expected_issuer or "").strip()
+            if not issuer:
+                raise ValueError(
+                    "ENVIRONMENT=production requires CLERK_EXPECTED_ISSUER "
+                    "(the Clerk instance issuer URL, e.g. https://<instance>.clerk.accounts.dev)."
+                )
+            if not issuer.startswith("https://"):
+                raise ValueError(
+                    "CLERK_EXPECTED_ISSUER must be an https URL issued by Clerk."
+                )
+            audience = (self.clerk_expected_audience or "").strip()
+            if not audience:
+                raise ValueError(
+                    "ENVIRONMENT=production requires CLERK_EXPECTED_AUDIENCE "
+                    "(the JWT audience of the Clerk->Supabase template, typically 'authenticated')."
+                )
+            if any(ch.isspace() for ch in audience):
+                raise ValueError("CLERK_EXPECTED_AUDIENCE must be a single token without whitespace.")
         if "*" in (self.allowed_origins or []):
             # Credentialed wildcard CORS would let any website call the API
             # with a stolen token; refuse to start with that footgun set.

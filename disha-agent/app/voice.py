@@ -75,6 +75,9 @@ SHIPPER_REQUIRED: dict[str, tuple[str, str]] = {
 SHIPPER_OPTIONAL: dict[str, tuple[str, str]] = {
     "vehicle_type": ("vehicle_type", "Any vehicle preference, like open body, container, or trailer?"),
     "budget_inr": ("budget_inr", "Do you have a budget for this move, in rupees?"),
+    "dimensions": ("dimensions", "Any size or dimension of the cargo? For example, 12 foot coils."),
+    "handling_instructions": ("handling_instructions", "Any loading or unloading instruction? For example, crane unloading."),
+    "time_window": ("time_window", "Any pickup time window? For example, morning 8 to 11."),
 }
 
 TRUCKER_REQUIRED: dict[str, tuple[str, str]] = {
@@ -84,6 +87,7 @@ TRUCKER_REQUIRED: dict[str, tuple[str, str]] = {
 
 TRUCKER_OPTIONAL: dict[str, tuple[str, str]] = {
     "pickup_date": ("pickup_date", "Any pickup date preference?"),
+    "flexible_stops": ("flexible_stops", "Any intermediate stops you can accept on the way?"),
 }
 
 HI_PROMPTS: dict[str, str] = {
@@ -94,6 +98,10 @@ HI_PROMPTS: dict[str, str] = {
     "pickup_date": "Kab pickup chahiye? Kal, ya koi date jaise 15 December.",
     "vehicle_type": "Kaunsa vehicle chahiye? Open body, container, ya trailer?",
     "budget_inr": "Budget kitna hai, rupees mein?",
+    "dimensions": "Cargo ka size koi hai? Jaise 12 foot coils.",
+    "handling_instructions": "Loading ya unloading ki koi instruction hai? Jaise crane se utarna hai.",
+    "time_window": "Pickup ka koi time hai? Jaise subah 8 se 11.",
+    "flexible_stops": "Raste me koi beech wala stop chalega kya?",
 }
 
 SLOT_LABELS: dict[str, str] = {
@@ -104,6 +112,10 @@ SLOT_LABELS: dict[str, str] = {
     "pickup_date": "Pickup date",
     "vehicle_type": "Vehicle type",
     "budget_inr": "Budget (₹)",
+    "dimensions": "Dimensions",
+    "handling_instructions": "Handling instructions",
+    "time_window": "Pickup time window",
+    "flexible_stops": "Flexible stops",
 }
 
 ODIA_PROMPTS: dict[str, str] = {
@@ -326,6 +338,44 @@ def _regex_extract(text: str, focus: str | None = None, language: Language = "en
             budget = float(m.group(1).replace(",", ""))
     if budget is not None:
         out["budget_inr"] = budget
+
+    # Optional detail fields: cue-based extraction in freeform speech, and
+    # the whole utterance when DISHA is asking that exact slot (guided).
+    _dim = (
+        re.search(r"(\d+\s*(?:x|by)\s*\d+(?:\s*(?:fit|feet|foot|ft|inch|in|m))?(?:\s*(?:x|by)\s*\d+(?:\s*(?:fit|feet|foot|ft|inch|in|m))?)?)", text)
+        or re.search(r"(\d+\s*(?:foot|feet|ft|inch)\s+[a-z ]+?)(?:,|$)", text)
+        or re.search(r"dimensions?\s*[:\-]?\s*([a-z0-9][a-z0-9 ,\-]{2,60})", text)
+    )
+    if _dim:
+        out["dimensions"] = _dim.group(1).strip(" ,")
+    elif focus == "dimensions" and text.strip():
+        out["dimensions"] = text.strip(" ,")
+
+    _handling = (
+        re.search(r"((?:crane|forklift|manual (?:loading|unloading)|loading with [^.,]+|unloading with [^.,]+)[^.,]*)", text)
+        or re.search(r"handling[^.:-]*[:\-]\s*([a-z0-9][a-z0-9 ,\-]{2,80})", text)
+    )
+    if _handling:
+        out["handling_instructions"] = _handling.group(1).strip(" ,")
+    elif focus == "handling_instructions" and text.strip():
+        out["handling_instructions"] = text.strip(" ,")
+
+    _window = (
+        re.search(r"((?:morning|afternoon|evening|night)\s*\d{1,2}\s*(?:to|-)\s*\d{1,2}(?:\s*(?:am|pm))?)", text)
+        or re.search(r"(\d{1,2}\s*(?:am|pm)?\s*(?:to|-)\s*\d{1,2}\s*(?:am|pm))", text)
+        or re.search(r"time window\s*[:\-]?\s*([a-z0-9][a-z0-9 ,\-]{2,40})", text)
+    )
+    if _window:
+        out["time_window"] = _window.group(1).strip(" ,")
+    elif focus == "time_window" and text.strip():
+        out["time_window"] = text.strip(" ,")
+
+    _stops = re.search(r"(?:via|through|stops? at|stop at)\s+([a-z][a-z ,\-]{1,60})", text)
+    if _stops:
+        out["flexible_stops"] = _stops.group(1).strip(" ,")
+    elif focus == "flexible_stops" and text.strip():
+        out["flexible_stops"] = text.strip(" ,")
+
     return out
 
 
@@ -352,7 +402,9 @@ def _llm_json_extract(text: str, role: Role, language: Language) -> dict[str, An
         "Return ONLY valid JSON with no prose and no markdown fences, using these keys: "
         "origin (city name), destination (city name), goods (item description), "
         "weight_tonnes (number), pickup_date (YYYY-MM-DD), vehicle_type, "
-        "budget_inr (number). Use null for anything not mentioned. "
+        "budget_inr (number), dimensions (cargo size), handling_instructions, "
+        "time_window (pickup time window), flexible_stops, vehicle_number. "
+        "Use null for anything not mentioned. "
         "Interpret relative dates: 'tomorrow', 'kal' = tomorrow; 'parso' = "
         "day after tomorrow; 'today', 'aaj' = today. " + lang_hint
     )
@@ -375,7 +427,9 @@ def extract_slots(text: str, role: Role, focus: str | None = None, language: Lan
     passed, stamps which path actually extracted (honest provider label)."""
     merged = dict(_regex_extract(text, focus, language))
     llm = _llm_json_extract(text, role, language)
-    _string_fields = {"origin", "destination", "goods", "vehicle_type", "pickup_date"}
+    _string_fields = {"origin", "destination", "goods", "vehicle_type", "pickup_date",
+                      "dimensions", "handling_instructions", "time_window",
+                      "flexible_stops", "vehicle_number"}
     if llm:
         if _session is not None:
             _session._extract_via = "llm"
@@ -439,6 +493,20 @@ def _parse_load_index(text: str) -> int | None:
 # ---------------------------------------------------------------------------
 # Session
 # ---------------------------------------------------------------------------
+
+def _server_role(user_id: str) -> str:
+    """Return the role from the completed onboarding profile, or ''."""
+    try:
+        from .db.user_store import DishaUserStore
+
+        profile = DishaUserStore().get_profile(user_id)
+        if not profile or not profile.get("onboarding_completed"):
+            return ""
+        role = str(profile.get("role") or "").strip().lower()
+        return "trucker" if role == "transporter" else role
+    except Exception:
+        return ""
+
 
 class VoiceSession:
     def __init__(self, session_id: str, user_id: str, role: Role, mode: Mode, language: Language = "en", token: str | None = None):
@@ -510,6 +578,14 @@ class VoiceSession:
             bits.append(f"pickup {f['pickup_date']}")
         if f.get("budget_inr"):
             bits.append(f"budget ₹{int(f['budget_inr']):,}")
+        if f.get("dimensions"):
+            bits.append(str(f["dimensions"]))
+        if f.get("handling_instructions"):
+            bits.append(str(f["handling_instructions"]))
+        if f.get("time_window"):
+            bits.append(f"pickup window {f['time_window']}")
+        if f.get("flexible_stops"):
+            bits.append(f"flexible stops: {f['flexible_stops']}")
         return bits
 
     def confirm_prompt(self) -> str:
@@ -756,6 +832,15 @@ class VoiceSession:
         return {**self.response(provider_name), "ask": ask}
 
     def commit(self, provider_name: str) -> dict[str, Any]:
+        verified = _server_role(self.user_id)
+        if verified != self.role:
+            self.status = "collecting"
+            self.last_ask = (
+                "Please complete role onboarding before I can write. "
+                "Your saved account role does not match this voice session."
+            )
+            return {**self.response(provider_name), "ask": self.last_ask,
+                    "error": "role_verification_required"}
         f = self.filled()
         store = get_store(self.token)
         events = events_mod.EventStore()
@@ -768,9 +853,28 @@ class VoiceSession:
                 "weight_tonnes": f.get("weight_tonnes"),
                 "vehicle_type": f.get("vehicle_type", ""),
                 "pickup_date": f.get("pickup_date", ""),
+                "dimensions": f.get("dimensions", ""),
+                "handling_instructions": f.get("handling_instructions", ""),
+                "time_window": f.get("time_window", ""),
                 "budget_inr": f.get("budget_inr"),
             }
-            request = store.create_shipment_request(payload)
+            # Standard write path: same validated marketplace tool as chat
+            # (role gate, duplicate/idempotency handling, ownership).
+            from .tools.registry import get_tool as _get_tool
+
+            set_request_context(self.user_id, self.token or "")
+            try:
+                tool_result = _get_tool("create_shipment_request").run(store, payload)
+            finally:
+                clear_request_context()
+            if not tool_result.ok:
+                self.status = "collecting"
+                self.last_ask = (
+                    f"I could not post that request: {tool_result.error}. "
+                    "Please tell me the missing or corrected detail."
+                )
+                return {**self.response(provider_name), "ask": self.last_ask, "error": "write_failed"}
+            request = tool_result.data["row"]
             self.status = "done"
             self.phase = "search"
             self.result = {"type": "request_created", "request": request}
@@ -784,7 +888,8 @@ class VoiceSession:
             }
             rows = store.search_pending_requests(f.get("origin", ""), f.get("destination", ""))
             from .tools.matching import rank_candidates
-            candidates = rank_candidates(rows, intent, "find_load")
+            candidates = rank_candidates(rows, intent, "find_load",
+                                         is_demo=getattr(store, "is_demo_store", True))
             self.candidates = candidates
             self.status = "done"
             self.phase = "search"
@@ -799,15 +904,38 @@ class VoiceSession:
         return self.response(provider_name)
 
     def commit_offer(self, provider_name: str) -> dict[str, Any]:
+        verified = _server_role(self.user_id)
+        if verified != "trucker":
+            self.status = "collecting"
+            self.last_ask = (
+                "Please complete trucker onboarding before I can send an offer. "
+                "Your saved account role does not match this voice session."
+            )
+            return {**self.response(provider_name), "ask": self.last_ask,
+                    "error": "role_verification_required"}
         target = self.offer_target or {}
         store = get_store(self.token)
         events = events_mod.EventStore()
-        row = store.create_transporter_offer({
-            "request_id": target.get("id") or target.get("request_id"),
-            "transporter_user_id": self.user_id,
-            "trip_id": target.get("trip_id"),
-            "price_inr": self.offer_price,
-        })
+        # Standard write path: same validated marketplace tool as chat
+        # (role gate, request exists-and-pending check, trip ownership).
+        from .tools.registry import get_tool as _get_tool
+
+        set_request_context(self.user_id, self.token or "")
+        try:
+            tool_result = _get_tool("create_transporter_offer").run(store, {
+                "request_id": str(target.get("id") or target.get("request_id") or "").upper(),
+                "trip_id": target.get("trip_id"),
+                "price_inr": self.offer_price,
+            })
+        finally:
+            clear_request_context()
+        if not tool_result.ok:
+            self.offer_price = None
+            self.phase = "search"
+            self.status = "done"
+            self.summary = f"I could not send that offer: {tool_result.error}"
+            return {**self.response(provider_name), "summary": self.summary, "error": "write_failed"}
+        row = tool_result.data["row"]
         self.status = "done"
         self.phase = "offer"
         self.result = {"type": "offer_created", "offer": row}
