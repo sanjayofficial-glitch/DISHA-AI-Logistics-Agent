@@ -6,11 +6,12 @@ here is a real credential; values are dev placeholders.
 from __future__ import annotations
 
 from pathlib import Path
+import secrets
 from typing import Literal
 
 from typing import Annotated
 
-from pydantic import field_validator, model_validator
+from pydantic import field_validator, model_validator, PrivateAttr
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -74,6 +75,12 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str | None = None
     clerk_expected_issuer: str | None = None
     clerk_expected_audience: str | None = None
+
+    # Dev-only ephemeral JWT secret, random per process — never hardcoded and
+    # never shipped to production. Keeps demo/dev token mint + verify in sync
+    # when no real SUPABASE_JWT_SECRET is configured. Production always
+    # requires the real secret (see _production_requires_real_secret).
+    _dev_jwt_secret: str = PrivateAttr(default_factory=lambda: secrets.token_urlsafe(32))
 
     # --- CORS -------------------------------------------------------------
     # NoDecode: stop pydantic-settings from JSON-decoding the env var before
@@ -202,10 +209,11 @@ class Settings(BaseSettings):
             return self.supabase_jwt_secret
         if self.environment == "production":
             # Unreachable when settings are built through the validator, kept
-            # as defense in depth so no code path can use the dev secret.
+            # as defense in depth so no code path can use a dev secret.
             raise RuntimeError("production requires SUPABASE_JWT_SECRET")
-        # Dev-only fallback (never used in production). 40+ bytes for HS256.
-        return "disha-dev-only-secret-not-for-production-0123456789abcdef"
+        # Dev-only ephemeral secret, random per process — never hardcoded and
+        # never shipped to production. Keeps demo/dev token mint + verify in sync.
+        return self._dev_jwt_secret
 
     @property
     def demo_login_enabled(self) -> bool:

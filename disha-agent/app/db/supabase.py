@@ -16,7 +16,8 @@ Schema reality (production LoadSaathi baseline, 20250601):
 - DISHA "offers"                            -> public.shipment_requests
     shipment_id (not request_id), trucker_id, shipper_id,
     proposed_price_per_tonne (not a total price_inr); no trip_id column.
-- notifications: message text column (not title/body/read).
+- notifications: user_id, message, is_read (default false), type, title;
+  DISHA concatenates title + body into message.
 
 Every public method returns DISHA-shaped rows (aliases added), so nodes,
 tools, and the frontend see one contract regardless of backend store.
@@ -382,7 +383,7 @@ class SupabaseStore(MarketplaceStore):
         message = f"{title}: {body}" if title and body else (title or body)
         return self._insert("notifications", {
             "user_id": user_id, "type": type_, "message": message,
-            "is_read": False, "created_at": utcnow(),
+            "created_at": utcnow(),
         })
 
     def accept_offer(self, offer_id: str) -> dict:

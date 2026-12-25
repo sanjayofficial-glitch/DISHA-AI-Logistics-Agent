@@ -7,6 +7,7 @@ mistaken for real marketplace data.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -146,6 +147,8 @@ class SQLiteStore(MarketplaceStore):
         # Concurrent writers (chat + voice threads) otherwise fail instantly
         # with "database is locked"; wait briefly instead.
         self._conn.execute("PRAGMA busy_timeout=5000")
+        # Serialize all writes across threads to prevent corruption.
+        self._lock = threading.Lock()
         self._conn.executescript(SCHEMA)
         self._ensure_columns()
         self._conn.commit()
@@ -193,8 +196,9 @@ class SQLiteStore(MarketplaceStore):
         return rows[0] if rows else None
 
     def _exec(self, sql: str, params: tuple = ()) -> None:
-        self._conn.execute(sql, params)
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(sql, params)
+            self._conn.commit()
 
     # -- reads ------------------------------------------------------------
     def _search_optional(self, table: str, status: str, order: str, origin: str, destination: str, limit: int | None) -> list[dict]:
@@ -336,12 +340,13 @@ class SQLiteStore(MarketplaceStore):
         return self.get_request(row["request_id"]) or {"id": row["request_id"], "status": "pending"}
 
     def record_idempotency(self, user_id: str, idempotency_key: str, request_id: str) -> bool:
-        cur = self._conn.execute(
-            "INSERT OR IGNORE INTO request_idempotency (user_id, idempotency_key, request_id, created_at) VALUES (?,?,?,?)",
-            (user_id, idempotency_key, request_id, utcnow()),
-        )
-        self._conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO request_idempotency (user_id, idempotency_key, request_id, created_at) VALUES (?,?,?,?)",
+                (user_id, idempotency_key, request_id, utcnow()),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def get_shipment(self, shipment_id: str) -> dict | None:
         return self._q1("SELECT * FROM shipments WHERE id=?", (shipment_id,))
@@ -467,23 +472,24 @@ class SQLiteStore(MarketplaceStore):
         # no other offer on the same request may already be accepted, and the
         # parent request/shipment must not already be confirmed. Concurrent
         # accepts of competing offers cannot both pass this guard.
-        cur = self._conn.execute(
-            "UPDATE shipment_requests SET status='accepted', decided_at=? "
-            "WHERE id=? AND status='pending' "
-            "AND NOT EXISTS (SELECT 1 FROM shipment_requests o WHERE o.request_id=? AND o.status='accepted' AND o.id != ?) "
-            "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.id=? AND r.status='confirmed') "
-            "AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.id=? AND s.status='confirmed')",
-            (utcnow(), offer_id, request_id, offer_id, request_id, request_id),
-        )
-        self._conn.commit()
-        if cur.rowcount == 0:
-            parent = self.get_request(request_id) or self.get_shipment(request_id)
-            if parent and str(parent.get("status") or "").lower() == "confirmed":
-                raise ValueError("cannot accept an offer after the booking is confirmed")
-            others = [o for o in self.get_request_offers(request_id) if str(o.get("status") or "").lower() == "accepted"]
-            if others:
-                raise ValueError("another offer on this request has already been accepted")
-            raise ValueError("only pending offers can be accepted")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE shipment_requests SET status='accepted', decided_at=? "
+                "WHERE id=? AND status='pending' "
+                "AND NOT EXISTS (SELECT 1 FROM shipment_requests o WHERE o.request_id=? AND o.status='accepted' AND o.id != ?) "
+                "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.id=? AND r.status='confirmed') "
+                "AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.id=? AND s.status='confirmed')",
+                (utcnow(), offer_id, request_id, offer_id, request_id, request_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                parent = self.get_request(request_id) or self.get_shipment(request_id)
+                if parent and str(parent.get("status") or "").lower() == "confirmed":
+                    raise ValueError("cannot accept an offer after the booking is confirmed")
+                others = [o for o in self.get_request_offers(request_id) if str(o.get("status") or "").lower() == "accepted"]
+                if others:
+                    raise ValueError("another offer on this request has already been accepted")
+                raise ValueError("only pending offers can be accepted")
         return self.get_offer(offer_id) or offer
 
     def reject_offer(self, offer_id: str) -> dict:
@@ -492,13 +498,14 @@ class SQLiteStore(MarketplaceStore):
             raise KeyError("offer not found")
         if offer["status"] != "pending":
             raise ValueError("only pending offers can be rejected")
-        cur = self._conn.execute(
-            "UPDATE shipment_requests SET status='rejected', decided_at=? WHERE id=? AND status='pending'",
-            (utcnow(), offer_id),
-        )
-        self._conn.commit()
-        if cur.rowcount == 0:
-            raise ValueError("only pending offers can be rejected")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE shipment_requests SET status='rejected', decided_at=? WHERE id=? AND status='pending'",
+                (utcnow(), offer_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise ValueError("only pending offers can be rejected")
         return self.get_offer(offer_id) or offer
 
     def counter_offer(self, offer_id: str, price_inr: float) -> dict:
@@ -508,17 +515,18 @@ class SQLiteStore(MarketplaceStore):
         if offer["status"] != "pending":
             raise ValueError("only pending offers can be countered")
         previous = offer.get("price_inr")
-        cur = self._conn.execute(
-            "UPDATE shipment_requests SET price_inr=?, note=? WHERE id=? AND status='pending'",
-            (
-                price_inr,
-                f"Countered at ₹{price_inr:,.0f} (was ₹{previous:,.0f})" if previous else f"Countered at ₹{price_inr:,.0f}",
-                offer_id,
-            ),
-        )
-        self._conn.commit()
-        if cur.rowcount == 0:
-            raise ValueError("only pending offers can be countered")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE shipment_requests SET price_inr=?, note=? WHERE id=? AND status='pending'",
+                (
+                    price_inr,
+                    f"Countered at ₹{price_inr:,.0f} (was ₹{previous:,.0f})" if previous else f"Countered at ₹{price_inr:,.0f}",
+                    offer_id,
+                ),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise ValueError("only pending offers can be countered")
         return self.get_offer(offer_id) or offer
 
     def confirm_request(self, request_id: str) -> dict:
@@ -530,15 +538,16 @@ class SQLiteStore(MarketplaceStore):
         # Atomic guard: a booking can only be confirmed once a transporter
         # offer has actually been accepted.
         now = utcnow()
-        cur = self._conn.execute(
-            "UPDATE requests SET status='confirmed', confirmed_at=? "
-            "WHERE id=? AND status='pending' "
-            "AND EXISTS (SELECT 1 FROM shipment_requests o WHERE o.request_id=? AND o.status='accepted')",
-            (now, request_id, request_id),
-        )
-        self._conn.commit()
-        if cur.rowcount == 0:
-            raise ValueError("a request can only be confirmed after an offer is accepted")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE requests SET status='confirmed', confirmed_at=? "
+                "WHERE id=? AND status='pending' "
+                "AND EXISTS (SELECT 1 FROM shipment_requests o WHERE o.request_id=? AND o.status='accepted')",
+                (now, request_id, request_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise ValueError("a request can only be confirmed after an offer is accepted")
         return self.get_request(request_id) or req
 
     def record_milestone(self, trip_id: str, user_id: str, milestone: str, note: str = "") -> dict:
