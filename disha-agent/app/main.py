@@ -1097,7 +1097,11 @@ def _portal_offer_action(tool_name: str, offer_id: str, user_id: str, token: str
     finally:
         clear_request_context()
     if not result.ok:
-        status_code = 403 if "only the shipper" in (result.error or "") or "profile" in (result.error or "") else 400
+        status_code = (
+            403 if result.error_code == "business_logic"
+            else 404 if result.error_code == "not_found"
+            else 500
+        )
         raise HTTPException(status_code=status_code, detail=result.error or "action failed")
     return {"ok": True, "tool": tool_name, "offer_id": offer_id, "result": result.data}
 

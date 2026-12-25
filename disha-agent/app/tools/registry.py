@@ -17,6 +17,7 @@ class ToolResult(BaseModel):
     tool: str = ""
     data: Any = None
     error: str | None = None
+    error_code: str | None = None
     is_demo: bool = True
     source: str = "synthetic_seed_data"
     duration_s: float = 0.0
@@ -50,9 +51,15 @@ class Tool:
             result.data = data
         except Exception as exc:  # noqa: BLE001 — surfaced honestly to the UI
             result.ok = False
-            result.error = f"{exc.__class__.__name__}: {exc}"
             if isinstance(exc, ValueError):
                 result.error = str(exc)
+                result.error_code = "business_logic"
+            elif isinstance(exc, KeyError):
+                result.error = str(exc)
+                result.error_code = "not_found"
+            else:
+                result.error = f"{exc.__class__.__name__}: {exc}"
+                result.error_code = "internal"
         result.duration_s = round(
             (dt.datetime.now(dt.timezone.utc) - started).total_seconds(), 3
         )

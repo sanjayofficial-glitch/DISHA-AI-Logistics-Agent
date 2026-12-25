@@ -2,12 +2,15 @@
 
 Pipeline options:
   • Shipment flow: supervisor → LS-01 intake → LS-03 normalization →
-    LS-05 matchmaker → Cargo Compatibility → coordinate → (interrupt before)
-    execute → END
+    LS-05 matchmaker → Cargo Compatibility → coordinate → END
+    (pending action staged at coordinate; executed manually via service.approve())
   • General chat: supervisor → understand → END
 
-Compiled with SQLite checkpointer and interrupt_before=["execute"] so every
-write waits for explicit human approval.
+Compiled with SQLite checkpointer and NO interrupt_before — the approval gate
+is enforced in service.approve() which manually executes pending actions after
+explicit human approval. The `execute` node exists in the graph but is never
+reached by the conditional edges (coordinate always ends); it is retained for
+documentation parity with the pipeline diagram above.
 """
 from __future__ import annotations
 

@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "0d01e03eadfa06de7faf90fa671c3a9ed3ed98c5",
-    "indexed_at": "2026-12-24T20:59:18Z",
+    "commit": "c0212ef5eb5d37bc64a64691b2809303a06d9459",
+    "indexed_at": "2026-12-25T08:31:52Z",
     "project": "C-Users-sanja-DISHA-AI-Logistics-Agent",
-    "nodes": 4040,
+    "nodes": 4093,
     "edges": 9436,
     "original_size": 33554432,
-    "compressed_size": 2404434,
+    "compressed_size": 2412957,
     "compression_level": 3
 }
