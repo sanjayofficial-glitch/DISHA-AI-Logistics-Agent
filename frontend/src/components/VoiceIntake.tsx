@@ -5,7 +5,7 @@ import { useAudioRecorder } from "../hooks/useAudioRecorder";
 import { useAudioLevel } from "../hooks/useAudioLevel";
 import { DemoBadge } from "./DemoBadge";
 import { ApprovalCard } from "./ui/ApprovalCard";
-import { Mic, MicOff, Send, Volume2, VolumeX, Check, X, RotateCcw, Loader2, Truck, PackageSearch, HandCoins, CircleDot } from "lucide-react";
+import { Mic, MicOff, Send, Volume2, VolumeX, Check, X, RotateCcw, Loader2, Truck, PackageSearch, HandCoins, CircleDot, HelpCircle, Bot } from "lucide-react";
 
 const FIELD_LABELS: Record<string, string> = {
   goods: "What you're shipping",
@@ -299,6 +299,22 @@ export function VoiceIntake() {
             </div>
           </div>
 
+          <div className="bg-slate-950/40 border border-slate-800 rounded-2xl p-4 space-y-2">
+            <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+              <Bot size={12} className="text-disha-400" />
+              <span>Say anything like</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-400">
+              <span>"Check my status"</span>
+              <span>"Switch to trucker"</span>
+              <span>"New shipment"</span>
+              <span>"Find loads"</span>
+              <span>"Place a bid"</span>
+              <span>"Confirm booking"</span>
+              <span>"Cancel / start over"</span>
+            </div>
+          </div>
+
           <button
             onClick={startNew}
             disabled={busy}
@@ -378,6 +394,12 @@ export function VoiceIntake() {
             )}
             {lastTranscript && <div className="mt-3 text-xs italic text-slate-500">“{lastTranscript}”</div>}
             {error && <div className="mt-2 text-xs text-red-400">{error}</div>}
+            {voice.state !== "speaking" && (
+              <div className="mt-3 flex items-center gap-2 px-2 py-1.5 rounded-lg bg-slate-800/50 border border-slate-700/50 text-[10px] text-slate-400">
+                <HelpCircle size={12} className="shrink-0" />
+                <span>Hands-free on — Disha listens after she speaks</span>
+              </div>
+            )}
           </div>
 
           {/* Disha's current question / summary */}

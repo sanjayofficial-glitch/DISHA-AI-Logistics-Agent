@@ -1313,6 +1313,38 @@ def _dedupe_cities(payload: VoiceIntentPayload) -> VoiceIntentPayload:
 
 _STATUS_KEYWORDS = ("status", "kitni", "kahan hai", "update", "progress", "hisaab")
 
+# Voice command shortcuts — single-utterance triggers for every major feature,
+# so a driver or shipper can run the whole app by voice without touching the
+# screen. Each maps to (action, role, hint) handled like a normal intent.
+_VOICE_SHORTCUTS = (
+    # status / overview
+    (("my status", "check status", "kitni requests", "requests ki status", "hisaab", "update"), "check_status", None, "Here's your status."),
+    # role switching
+    (("switch to trucker", "i am a trucker", "trucker mode", "driver mode"), None, "trucker", "Switched to trucker mode. What would you like to do — find loads or place a bid?"),
+    (("switch to shipper", "i am a shipper", "shipper mode"), None, "shipper", "Switched to shipper mode. What would you like to do — create a load or check your requests?"),
+    # create load
+    (("new shipment", "create load", "post a load", "list a load", "naya load", "naya shipment"), "create_load", "shipper", "Let's create a new load. Tell me what you're shipping and where from and to."),
+    # find loads
+    (("find loads", "search loads", "loads available", "kahan load", "load dhoondo"), "find_loads", "trucker", "I'll search for loads on your route. Where are you and where do you want to go?"),
+    # place bid / offer
+    (("place bid", "make offer", "send offer", "bolo rate", "offer lagao"), "place_bid", "trucker", "Which load do you want to bid on, and at what rate?"),
+    # confirm booking
+    (("confirm booking", "approve load", "yes confirm", "confirm it", "haan confirm"), "confirm_booking", "shipper", "Which request should I confirm?"),
+    # cancel / start over
+    (("cancel", "start over", "restart", "abort", "chhod do", "ruko"), "cancel", None, "Cancelled. Starting fresh — what would you like to do?"),
+)
+
+
+def _match_voice_shortcut(text: str) -> tuple[str | None, str | None, str | None] | None:
+    """Check if the utterance is a voice command shortcut. Returns
+    (action, role_hint, spoken_reply) or None."""
+    tl = text.strip().lower()
+    for triggers, action, role_hint, reply in _VOICE_SHORTCUTS:
+        for t in triggers:
+            if t in tl:
+                return (action, role_hint, reply)
+    return None
+
 
 def _apply_profile_to_payload(payload: VoiceIntentPayload, profile: dict | None) -> dict:
     """Auto-fill unstated voice-command fields from the onboarding profile.
@@ -1640,18 +1672,19 @@ def spoken_summary(reply: str, status: str | None = None, pending_action: dict |
     """Short human spoken confirmation for a turn.
 
     The screen shows the full reply; the voice speaks one brief sentence,
-    like a person confirming, with numbers already in words."""
+    like a real coordinator confirming back — numbers in words, plain asks,
+    no jargon."""
     hi = str(language or "en").lower().startswith("hi")
     if pending_action and pending_action.get("summary"):
         base = speakable_text(str(pending_action["summary"]))
         if hi:
-            return f"Taiyaar hai. {base}. Haan boliye confirm karne ke liye, ya nahi boliye cancel ke liye."
-        return f"Ready. {base}. Say yes to confirm, or no to cancel."
+            return f"{base} taiyaar hai. Confirm karne ke liye 'haan' boliye, cancel ke liye 'nahi'."
+        return f"{base} is ready. Say yes to confirm, or no to cancel."
     if candidates:
         n = len(candidates)
         if hi:
-            return f"Mujhe {n} matching load mile. Sabse achha wala screen par dikh raha hai."
-        return f"I found {n} matching result{'s' if n != 1 else ''}. The best match is on your screen."
+            return f"Aapke route par {n} load mile hain. Sabse achha screen par hai. Bid lagwana hai?"
+        return f"I found {n} load{'s' if n != 1 else ''} on your route. The best match is on your screen. Want me to place a bid?"
     text = str(reply or "").strip()
     if not text:
         return ""
@@ -1747,9 +1780,68 @@ def process_voice_command(
         raise VoiceCommandError("empty transcript")
 
     normalized = normalize_freight_transcript(raw)
-    payload, llm_provider = extract_voice_intent(normalized, role_hint=role, language=language)
-    demo_mode = llm_provider == "demo"
-    effective_role = payload.role if payload.role != "unknown" else (role or "unknown")
+
+    # Voice command shortcuts — single-utterance triggers for every major
+    # feature. Runs before intent extraction so a driver or shipper can say
+    # "check my status", "switch to trucker", "new shipment", "find loads",
+    # "place bid", "confirm booking", or "cancel" and Disha acts on it at once.
+    shortcut = _match_voice_shortcut(normalized)
+    shortcut_spoken = None
+    if shortcut:
+        shortcut_action, shortcut_role, shortcut_reply = shortcut
+        shortcut_spoken = shortcut_reply
+        if shortcut_action == "cancel":
+            if _draft_key:
+                _draft_clear(_draft_key)
+            spoken = synthesize_speech(shortcut_reply, language=language)
+            return {
+                "status": "cancelled",
+                "reply": shortcut_reply,
+                "spoken": spoken.get("text") or shortcut_reply,
+                "language": language,
+                "llm_provider": "demo",
+                "stt_provider": stt_provider or "browser_speech",
+                "tts_provider": spoken["tts_provider"],
+                "demo_mode": True,
+                "raw_message": raw,
+                "normalized_transcript": normalized,
+                "voice_payload": {"action": "cancel", "role": role or "unknown"},
+                "audio_b64": spoken.get("audio_b64"),
+                "audio_format": spoken.get("audio_format") or "wav",
+            }
+        if shortcut_role:
+            role = shortcut_role
+        if shortcut_action:
+            payload = VoiceIntentPayload(
+                role=shortcut_role or (role or "unknown"),
+                action=shortcut_action,
+                language=language,
+            )
+            # Extract slots from the utterance so "find loads from Rourkela to
+            # Ranchi" fills origin/destination instead of returning needs_input.
+            _slot_role = (shortcut_role or role or "shipper")
+            try:
+                _slots = extract_slots(normalized, _slot_role, language=language)
+            except Exception:
+                _slots = {}
+            for _f in ("origin", "destination", "material", "weight_tons",
+                       "truck_type", "offered_rate_inr", "request_id",
+                       "vehicle_type", "budget_inr", "dimensions",
+                       "handling_instructions", "time_window", "flexible_stops"):
+                if _f in _slots:
+                    setattr(payload, _f, _slots[_f])
+            payload.missing_fields = _required_fields(payload)
+            llm_provider = "demo"
+            demo_mode = True
+            effective_role = payload.role if payload.role != "unknown" else (role or "unknown")
+        else:
+            payload, llm_provider = extract_voice_intent(normalized, role_hint=role, language=language)
+            demo_mode = llm_provider == "demo"
+            effective_role = payload.role if payload.role != "unknown" else (role or "unknown")
+    else:
+        payload, llm_provider = extract_voice_intent(normalized, role_hint=role, language=language)
+        demo_mode = llm_provider == "demo"
+        effective_role = payload.role if payload.role != "unknown" else (role or "unknown")
 
     # Merge the previous turn's draft (same user + thread): fields the user
     # already gave are kept, the new utterance only fills gaps.
@@ -1826,8 +1918,26 @@ def process_voice_command(
                 f"You have {len(requests)} requests ({len(pending_reqs)} pending) and "
                 f"{len(offers)} offers ({len(pending_offers)} pending)."
             )
-            return respond("ok", reply, thread_id=tid,
-                           requests=requests[:5], offers=offers[:5])
+            spoken_text = shortcut_spoken or reply
+            spoken = synthesize_speech(spoken_text, language=language)
+            return {
+                "status": "ok",
+                "reply": reply,
+                "spoken": spoken.get("text") or spoken_text,
+                "language": language,
+                "llm_provider": llm_provider,
+                "stt_provider": stt_provider or "browser_speech",
+                "tts_provider": spoken["tts_provider"],
+                "demo_mode": demo_mode,
+                "raw_message": raw,
+                "normalized_transcript": normalized,
+                "voice_payload": payload.model_dump(),
+                "thread_id": tid,
+                "requests": requests[:5],
+                "offers": offers[:5],
+                "audio_b64": spoken.get("audio_b64"),
+                "audio_format": spoken.get("audio_format") or "wav",
+            }
 
         message = _canonical_message(payload, normalized)
         # No raw JWT in state (checkpoints persist state); set_request_context
@@ -1862,14 +1972,15 @@ def process_voice_command(
             auto_filled=result.get("auto_filled") or auto_filled or None,
         )
         # Speak a short human confirmation, not the full screen reply.
-        response["spoken"] = spoken_summary(
+        # Voice shortcuts carry their own spoken reply; otherwise summarize.
+        spoken_text = shortcut_spoken or spoken_summary(
             reply,
             status=result.get("status"),
             pending_action=result.get("pending_action"),
             candidates=result.get("candidates") or [],
             language=language,
         ) or response["spoken"]
-        spoken = synthesize_speech(response["spoken"], language=language)
+        spoken = synthesize_speech(spoken_text, language=language)
         response["spoken"] = spoken.get("text") or response["spoken"]
         response["tts_provider"] = spoken["tts_provider"]
         if "audio_b64" in spoken:

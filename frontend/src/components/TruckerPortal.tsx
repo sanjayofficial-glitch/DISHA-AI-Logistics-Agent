@@ -1,12 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
-import { chat, approve, reject, myOffers, truckerShipments, Shipment, Offer, ApiError, OnboardingProfile, PendingAction } from "../lib/api";
+import {
+  chat,
+  approve,
+  reject,
+  myOffers,
+  truckerShipments,
+  getVehicleOptions,
+  finishShipment,
+  withdrawOffer,
+  Shipment,
+  Offer,
+  VehicleOption,
+  ApiError,
+  OnboardingProfile,
+  PendingAction,
+} from "../lib/api";
 import { DemoBadge } from "./DemoBadge";
 import { GlassCard } from "./ui/GlassCard";
 import { NotificationsPanel } from "./NotificationsPanel";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusPill } from "./ui/StatusPill";
 import { ApprovalCard } from "./ui/ApprovalCard";
-import { Loader2, Send, Truck } from "lucide-react";
+import { Loader2, Send, Truck, X } from "lucide-react";
 
 /** Pre-filter the load board with the saved profile: corridor cities and
  *  max payload capacity, ordered by the chosen AI service mode. */
@@ -37,6 +52,7 @@ function filterForProfile(rows: Shipment[], profile?: OnboardingProfile | null):
 export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null }) {
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
+  const [vehicleOptions, setVehicleOptions] = useState<VehicleOption[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusLine, setStatusLine] = useState<string | null>(null);
@@ -44,13 +60,16 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [pendingThreadId, setPendingThreadId] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [finishBusy, setFinishBusy] = useState<Record<string, boolean>>({});
+  const [withdrawBusy, setWithdrawBusy] = useState<Record<string, boolean>>({});
   const visibleShipments = showAll ? [...shipments].sort((a, b) => b.score - a.score) : filterForProfile(shipments, profile);
 
   const refresh = useCallback(async () => {
     try {
-      const [s, o] = await Promise.all([truckerShipments(), myOffers()]);
+      const [s, o, v] = await Promise.all([truckerShipments(), myOffers(), getVehicleOptions()]);
       setShipments(s);
       setOffers(o);
+      setVehicleOptions(v);
     } catch (e) {
       setError(e instanceof Error ? e.message : "failed to load portal");
     }
@@ -76,7 +95,6 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
       const msg = `send offer for ${s.id}${price ? ` at ${price}` : ""}`;
       const { done } = await chat(msg);
       if (done.status === "approval_required" && done.pending_action) {
-        // Human approval gate: never auto-approve from the portal.
         setStatusLine(`Approval required: ${done.pending_action.summary}. Nothing sent yet — click Approve to send.`);
         setPendingAction(done.pending_action);
         setPendingThreadId(done.thread_id);
@@ -122,6 +140,38 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
       setError(e instanceof Error ? e.message : "rejection failed");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function onWithdrawOffer(offerId: string) {
+    if (withdrawBusy[offerId]) return;
+    setWithdrawBusy((p) => ({ ...p, [offerId]: true }));
+    setError(null);
+    try {
+      await withdrawOffer(offerId);
+      setStatusLine("Offer withdrawn.");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "withdraw failed");
+    } finally {
+      setWithdrawBusy((p) => ({ ...p, [offerId]: false }));
+    }
+  }
+
+  async function onFinishShipment(tripId: string) {
+    if (finishBusy[tripId]) return;
+    const summary = window.prompt("Enter a short delivery summary (what was delivered, condition, any issues):");
+    if (!summary) return;
+    setFinishBusy((p) => ({ ...p, [tripId]: true }));
+    setError(null);
+    try {
+      await finishShipment(tripId, summary);
+      setStatusLine("Shipment finished — delivery recorded.");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "finish failed");
+    } finally {
+      setFinishBusy((p) => ({ ...p, [tripId]: false }));
     }
   }
 
@@ -201,6 +251,31 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
                   <div className="text-[10px] text-slate-500 mt-1">
                     score <span className="text-disha-500 font-bold">{s.score.toFixed(2)}</span> · {s.explanation}
                   </div>
+                  {/* Transparent estimate breakdown */}
+                  {s.factors && (
+                    <div className="mt-2 text-[9px] text-slate-500/70 bg-slate-950/40 rounded-lg p-2 border border-slate-800/50">
+                      <div className="text-[9px] font-semibold text-disha-400 mb-1">Match breakdown</div>
+                      <div className="grid grid-cols-2 gap-1 text-[9px]">
+                        {Object.entries(s.factors).map(([key, f]) => (
+                          <div key={key} className="flex justify-between">
+                            <span className="text-slate-600">{key}:</span>
+                            <span className="text-slate-300">{f.score.toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {/* Vehicle options reference */}
+                  {vehicleOptions.length > 0 && (
+                    <div className="mt-2 text-[9px] text-slate-500/70">
+                      <span className="font-semibold text-disha-400 mr-1">Vehicle options:</span>
+                      {vehicleOptions.map((v) => (
+                        <span key={v.type} className="inline-block mr-2 px-1.5 py-0.5 rounded bg-slate-800/50 border border-slate-700/30 text-slate-300">
+                          {v.label} ({v.capacity_tonnes}T)
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="text-right space-y-2">
                   <input
@@ -245,13 +320,40 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
                     {o.goods || "Goods"} · {o.weight_tonnes ?? "—"}t
                     {o.price_inr ? ` · offer ₹${Number(o.price_inr).toLocaleString()}` : ""}
                   </div>
-                  <div className="text-[10px] font-mono text-slate-500 mt-1">{o.id} · {o.request_id}</div>
+                  {/* Booking reference prominently displayed */}
+                  <div className="text-[10px] font-mono text-disha-400 mt-1">
+                    <span className="mr-1">Booking ref:</span>
+                    {o.request_id}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                    Offer id: {o.id}
+                  </div>
                 </div>
                 <div className="flex flex-col items-end gap-2">
                   <StatusPill status={o.status} />
                   {o.request_status && <StatusPill status={o.request_status} />}
                   {o.status === "pending" && (
                     <span className="text-[10px] text-slate-500">Awaiting shipper decision</span>
+                  )}
+                  {o.status === "pending" && (
+                    <button
+                      onClick={() => onWithdrawOffer(o.id)}
+                      disabled={withdrawBusy[o.id]}
+                      className="press text-xs text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg px-2 py-1 transition-colors"
+                    >
+                      {withdrawBusy[o.id] ? <Loader2 size={11} className="animate-spin" /> : <X size={11} />}
+                      Withdraw
+                    </button>
+                  )}
+                  {o.status === "accepted" && (
+                    <button
+                      onClick={() => onFinishShipment(o.trip_id || o.id)}
+                      disabled={finishBusy[o.trip_id || o.id]}
+                      className="press text-xs text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 rounded-lg px-2 py-1 transition-colors"
+                    >
+                      {finishBusy[o.trip_id || o.id] ? <Loader2 size={11} className="animate-spin" /> : <Truck size={11} />}
+                      Finish shipment
+                    </button>
                   )}
                 </div>
               </div>

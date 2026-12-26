@@ -490,6 +490,36 @@ def _send_notification(store, args: dict) -> dict:
     return {"notification_id": row["id"]}
 
 
+class GetVehicleOptionsArgs(BaseModel):
+    pass
+
+
+def _get_vehicle_options(store, args: dict) -> dict:
+    return {"vehicle_options": store.get_vehicle_options()}
+
+
+class FinishShipmentArgs(BaseModel):
+    trip_id: str = Field(min_length=4, max_length=64)
+    summary: str = Field(min_length=1, max_length=500)
+    note: str = Field(default="", max_length=500)
+
+
+def _finish_shipment(store, args: dict) -> dict:
+    _require_role(store, ("trucker",), "Finishing a shipment")
+    return store.finish_shipment(
+        args["trip_id"], current_user_id(), args["summary"], args.get("note") or ""
+    )
+
+
+class RejectOwnOfferArgs(BaseModel):
+    offer_id: str = Field(min_length=4, max_length=64)
+
+
+def _reject_own_offer(store, args: dict) -> dict:
+    _require_role(store, ("trucker",), "Withdrawing own offer")
+    return store.reject_own_offer(args["offer_id"], current_user_id())
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -497,6 +527,7 @@ MAKERS = [
     ("search_trips", "Search active trips for an origin/destination pair.", SearchTripsArgs, _search_trips, True),
     ("search_shipments", "Search pending shipments for an origin/destination pair.", SearchShipmentsArgs, _search_shipments, True),
     ("get_market_stats", "Counts of active trips and pending shipments visible to the caller.", MarketStatsArgs, _market_stats, True),
+    ("get_vehicle_options", "Real seeded vehicle options for truckers.", GetVehicleOptionsArgs, _get_vehicle_options, True),
     ("create_shipment_request", "Shipper asks for a truck: inserts a PENDING request.", CreateShipmentRequestArgs, _create_shipment_request, False),
     ("create_transporter_offer", "Transporter offers on a shipment: inserts a PENDING offer.", CreateTransporterOfferArgs, _create_transporter_offer, False),
     ("create_trip", "Trucker posts an available trip: inserts an active trip.", CreateTripArgs, _create_trip, False),
@@ -504,6 +535,8 @@ MAKERS = [
     ("reject_offer", "Shipper rejects a pending offer.", RejectOfferArgs, _reject_offer, False),
     ("counter_offer", "Shipper counters a pending offer at a new price.", CounterOfferArgs, _counter_offer, False),
     ("confirm_request", "Shipper confirms a pending request (booking confirmed).", ConfirmRequestArgs, _confirm_request, False),
+    ("finish_shipment", "Trucker marks his own trip as completed with a delivery summary.", FinishShipmentArgs, _finish_shipment, False),
+    ("reject_own_offer", "Trucker withdraws / rejects his own pending offer.", RejectOwnOfferArgs, _reject_own_offer, False),
     ("record_milestone", "Trucker records a manual trip milestone on his own trip.", RecordMilestoneArgs, _record_milestone, False),
     ("send_notification", "Insert a notification row.", SendNotificationArgs, _send_notification, False),
 ]

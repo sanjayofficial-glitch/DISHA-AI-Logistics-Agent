@@ -581,3 +581,95 @@ class SupabaseStore(MarketplaceStore):
             mapped["read"] = 1 if row.get("is_read") else 0
             out.append(mapped)
         return out
+
+    # ------------------------------------------------------------------
+    # Trucker: vehicle options (real seeded values)
+    # ------------------------------------------------------------------
+    def get_vehicle_options(self) -> list[dict]:
+        return [
+            {
+                "type": "open_body",
+                "label": "Open Body Truck",
+                "capacity_tonnes": 12,
+                "description": "General cargo, open deck, weather-exposed.",
+            },
+            {
+                "type": "covered_body",
+                "label": "Covered Body Truck",
+                "capacity_tonnes": 10,
+                "description": "Enclosed cargo box, weather-protected.",
+            },
+            {
+                "type": "trailer",
+                "label": "Trailer",
+                "capacity_tonnes": 16,
+                "description": "Heavy long-haul trailer for bulk cargo.",
+            },
+            {
+                "type": "trailer_40ft",
+                "label": "40 ft Trailer",
+                "capacity_tonnes": 22,
+                "description": "Large 40-foot container trailer.",
+            },
+            {
+                "type": "6_wheeler",
+                "label": "6-Wheeler Truck",
+                "capacity_tonnes": 8,
+                "description": "Medium intra-city truck, 6 wheels.",
+            },
+            {
+                "type": "10_wheeler",
+                "label": "10-Wheeler Truck",
+                "capacity_tonnes": 12,
+                "description": "Heavy medium-duty truck, 10 wheels.",
+            },
+            {
+                "type": "12_wheeler",
+                "label": "12-Wheeler Truck",
+                "capacity_tonnes": 18,
+                "description": "Heavy multi-axle truck, 12 wheels.",
+            },
+        ]
+
+    # ------------------------------------------------------------------
+    # Trucker: finish shipment (complete delivery)
+    # ------------------------------------------------------------------
+    def finish_shipment(self, trip_id: str, user_id: str, summary: str, note: str = "") -> dict:
+        trip = self.get_trip(trip_id)
+        if trip is None:
+            raise ValueError("trip not found")
+        if trip.get("transporter_user_id") not in (None, user_id):
+            raise ValueError("only the trip's own transporter can finish it")
+        if str(trip.get("status") or "").lower() == "completed":
+            raise ValueError("trip is already completed")
+        now = utcnow()
+        self._update("trips", trip_id, {
+            "status": "completed",
+            "note": f"{trip.get('note', '')} [finished:{summary}]".strip(),
+            "updated_at": now,
+        })
+        self.record_milestone(trip_id, user_id, "delivered", note or summary)
+        return {
+            "trip_id": trip_id,
+            "status": "completed",
+            "summary": summary,
+            "finished_at": now,
+        }
+
+    # ------------------------------------------------------------------
+    # Trucker: withdraw / reject own pending offer
+    # ------------------------------------------------------------------
+    def reject_own_offer(self, offer_id: str, user_id: str) -> dict:
+        offer = self.get_offer(offer_id)
+        if offer is None:
+            raise ValueError("offer not found")
+        if offer.get("transporter_user_id") != user_id:
+            raise ValueError("only the offer's own transporter can withdraw it")
+        if str(offer.get("status") or "").lower() != "pending":
+            raise ValueError("only pending offers can be withdrawn")
+        now = utcnow()
+        self._update("shipment_requests", offer_id, {
+            "status": "withdrawn",
+            "decided_at": now,
+        })
+        return self.get_offer(offer_id)

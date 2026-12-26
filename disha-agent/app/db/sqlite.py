@@ -620,3 +620,105 @@ class SQLiteStore(MarketplaceStore):
             "SELECT * FROM support_tickets WHERE user_id=? ORDER BY created_at DESC",
             (user_id,),
         )
+
+    # ------------------------------------------------------------------
+    # Trucker: vehicle options (real seeded values)
+    # ------------------------------------------------------------------
+    def get_vehicle_options(self) -> list[dict]:
+        """Real seeded vehicle options observed across trips and transporter
+        profiles. Each option: type, label, typical capacity tonnes, description."""
+        return [
+            {
+                "type": "open_body",
+                "label": "Open Body Truck",
+                "capacity_tonnes": 12,
+                "description": "General cargo, open deck, weather-exposed.",
+            },
+            {
+                "type": "covered_body",
+                "label": "Covered Body Truck",
+                "capacity_tonnes": 10,
+                "description": "Enclosed cargo box, weather-protected.",
+            },
+            {
+                "type": "trailer",
+                "label": "Trailer",
+                "capacity_tonnes": 16,
+                "description": "Heavy long-haul trailer for bulk cargo.",
+            },
+            {
+                "type": "trailer_40ft",
+                "label": "40 ft Trailer",
+                "capacity_tonnes": 22,
+                "description": "Large 40-foot container trailer.",
+            },
+            {
+                "type": "6_wheeler",
+                "label": "6-Wheeler Truck",
+                "capacity_tonnes": 8,
+                "description": "Medium intra-city truck, 6 wheels.",
+            },
+            {
+                "type": "10_wheeler",
+                "label": "10-Wheeler Truck",
+                "capacity_tonnes": 12,
+                "description": "Heavy medium-duty truck, 10 wheels.",
+            },
+            {
+                "type": "12_wheeler",
+                "label": "12-Wheeler Truck",
+                "capacity_tonnes": 18,
+                "description": "Heavy multi-axle truck, 12 wheels.",
+            },
+        ]
+
+    # ------------------------------------------------------------------
+    # Trucker: finish shipment (complete delivery)
+    # ------------------------------------------------------------------
+    def finish_shipment(self, trip_id: str, user_id: str, summary: str, note: str = "") -> dict:
+        """Mark a trucker's trip as completed with a delivery summary."""
+        trip = self.get_trip(trip_id)
+        if trip is None:
+            raise ValueError("trip not found")
+        if trip.get("transporter_user_id") not in (None, user_id):
+            raise ValueError("only the trip's own transporter can finish it")
+        if str(trip.get("status") or "").lower() == "completed":
+            raise ValueError("trip is already completed")
+        fid = f"FIN-{uuid.uuid4().hex[:8].upper()}"
+        now = utcnow()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE trips SET status='completed', note=? WHERE id=?",
+                (f"{trip.get('note', '')} [finished:{summary}]", trip_id),
+            )
+            self._conn.commit()
+        # Record a delivery milestone as the finish record
+        self.record_milestone(trip_id, user_id, "delivered", note or summary)
+        return {
+            "finish_id": fid,
+            "trip_id": trip_id,
+            "status": "completed",
+            "summary": summary,
+            "finished_at": now,
+        }
+
+    # ------------------------------------------------------------------
+    # Trucker: withdraw / reject own pending offer
+    # ------------------------------------------------------------------
+    def reject_own_offer(self, offer_id: str, user_id: str) -> dict:
+        """Let a trucker withdraw / reject their own pending offer."""
+        offer = self.get_offer(offer_id)
+        if offer is None:
+            raise ValueError("offer not found")
+        if offer.get("transporter_user_id") != user_id:
+            raise ValueError("only the offer's own transporter can withdraw it")
+        if str(offer.get("status") or "").lower() != "pending":
+            raise ValueError("only pending offers can be withdrawn")
+        now = utcnow()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE shipment_requests SET status='withdrawn', decided_at=? WHERE id=?",
+                (now, offer_id),
+            )
+            self._conn.commit()
+        return self.get_offer(offer_id)

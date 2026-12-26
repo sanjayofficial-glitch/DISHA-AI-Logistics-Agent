@@ -239,6 +239,18 @@ class MarketplaceStore(ABC):
         ...
 
     @abstractmethod
+    def get_vehicle_options(self) -> list[dict]:
+        """Return real seeded vehicle options (type, label, typical capacity, description)."""
+
+    @abstractmethod
+    def finish_shipment(self, trip_id: str, user_id: str, summary: str, note: str = "") -> dict:
+        """Mark a trucker's trip as completed with a delivery summary (finish shipment)."""
+
+    @abstractmethod
+    def reject_own_offer(self, offer_id: str, user_id: str) -> dict:
+        """Let a trucker withdraw / reject their own pending offer."""
+
+    @abstractmethod
     def record_milestone(self, trip_id: str, user_id: str, milestone: str, note: str = "") -> dict:
         """Record a transit milestone for a trip (trucker status update)."""
 

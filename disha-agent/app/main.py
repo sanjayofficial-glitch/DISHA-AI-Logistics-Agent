@@ -1124,6 +1124,77 @@ def portal_counter_offer(offer_id: str, body: PortalCounterBody, user_id: str = 
     )
 
 
+# ---------------------------------------------------------------------------
+# Trucker portal extensions
+# ---------------------------------------------------------------------------
+
+@app.get("/portal/trucker/vehicle-options")
+def trucker_vehicle_options(user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    """Real seeded vehicle options for truckers to post trips / match loads."""
+    store = get_store(auth[1])
+    return {"vehicle_options": store.get_vehicle_options()}
+
+
+@app.post("/portal/trucker/shipments/{shipment_id}/finish")
+def trucker_finish_shipment(
+    shipment_id: str,
+    body: dict,
+    user_id: str = Depends(require_user),
+    auth: tuple[str, str] = Depends(require_token),
+):
+    """Trucker marks his own trip as completed with a delivery summary."""
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
+    summary = str(body.get("summary") or "").strip()
+    if not summary:
+        raise HTTPException(status_code=422, detail="summary is required")
+    note = str(body.get("note") or "").strip()
+    # Use the tool registry path so role/ownership checks apply.
+    from .context import clear_request_context, set_request_context
+    from .tools.registry import get_tool as _get_tool
+    set_request_context(user_id, auth[1])
+    try:
+        result = _get_tool("finish_shipment").run(get_store(auth[1]), {
+            "trip_id": shipment_id,
+            "summary": summary,
+            "note": note,
+        })
+    finally:
+        clear_request_context()
+    if not result.ok:
+        status_code = (
+            403 if result.error_code == "business_logic"
+            else 404 if result.error_code == "not_found"
+            else 500
+        )
+        raise HTTPException(status_code=status_code, detail=result.error or "finish failed")
+    return {"ok": True, "tool": "finish_shipment", "trip_id": shipment_id, "result": result.data}
+
+
+@app.post("/portal/offers/{offer_id}/withdraw")
+def portal_withdraw_own_offer(
+    offer_id: str,
+    user_id: str = Depends(require_user),
+    auth: tuple[str, str] = Depends(require_token),
+):
+    """Trucker withdraws / rejects his own pending offer."""
+    _check_rate_limit(user_id, "write", settings.write_rate_limit_per_min)
+    from .context import clear_request_context, set_request_context
+    from .tools.registry import get_tool as _get_tool
+    set_request_context(user_id, auth[1])
+    try:
+        result = _get_tool("reject_own_offer").run(get_store(auth[1]), {"offer_id": offer_id})
+    finally:
+        clear_request_context()
+    if not result.ok:
+        status_code = (
+            403 if result.error_code == "business_logic"
+            else 404 if result.error_code == "not_found"
+            else 500
+        )
+        raise HTTPException(status_code=status_code, detail=result.error or "withdraw failed")
+    return {"ok": True, "tool": "reject_own_offer", "offer_id": offer_id, "result": result.data}
+
+
 @app.get("/portal/notifications")
 def notifications(user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
     store = get_store(auth[1])

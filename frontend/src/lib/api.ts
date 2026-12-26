@@ -330,6 +330,36 @@ export async function counterShipperOffer(offerId: string, priceInr: number) {
   });
 }
 
+export interface VehicleOption {
+  type: string;
+  label: string;
+  capacity_tonnes: number;
+  description: string;
+}
+
+export async function getVehicleOptions(): Promise<VehicleOption[]> {
+  return (await apiJson<{ vehicle_options: VehicleOption[] }>("/portal/trucker/vehicle-options")).vehicle_options;
+}
+
+export interface FinishShipmentResult {
+  finish_id?: string;
+  trip_id: string;
+  status: string;
+  summary: string;
+  finished_at: string;
+}
+
+export async function finishShipment(tripId: string, summary: string, note?: string): Promise<FinishShipmentResult> {
+  return apiJson(`/portal/trucker/shipments/${encodeURIComponent(tripId)}/finish`, {
+    method: "POST",
+    body: JSON.stringify({ summary, note: note ?? "" }),
+  });
+}
+
+export async function withdrawOffer(offerId: string) {
+  return apiJson(`/portal/offers/${encodeURIComponent(offerId)}/withdraw`, { method: "POST" });
+}
+
 export interface NotificationRow {
   id: string;
   user_id: string;
