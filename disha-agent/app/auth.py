@@ -33,10 +33,35 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-def _reject(reason: str) -> None:
-    """Log the rejection reason (never the token) and raise 401."""
+# Friendly message mapping for common auth issues
+_AUTH_FRIENDLY_MESSAGES = {
+    "missing bearer token": "🔐 Sign in required - please log in to continue",
+    "invalid or expired token": "⏰ Session expired - please log in again",
+    "unexpected issuer": "🔐 Authentication error - please re-login",
+    "unexpected audience": "🔐 Authentication error - please re-login",
+    "role=authenticated required": "👤 Role required - authenticated access needed",
+    "missing sub claim": "🔐 Invalid token - missing user identifier",
+}
+
+
+def _reject(reason: str, friendly: bool = False) -> None:
+    """Log the rejection reason (never the token) and raise 401.
+    
+    Args:
+        reason: Technical reason for rejection (logged internally)
+        friendly: If True, shows user-friendly message instead of technical detail
+    """
+    # Always log the technical reason (for admin debugging)
     logger.warning("auth_rejected", extra={"reason": reason})
-    raise HTTPException(status_code=401, detail=reason)
+    
+    # Show user-friendly message or technical detail
+    if friendly:
+        friendly_msg = _AUTH_FRIENDLY_MESSAGES.get(reason, "⚠️ Authentication failed")
+        detail = friendly_msg
+    else:
+        detail = reason
+    
+    raise HTTPException(status_code=401, detail=detail)
 
 
 def create_dev_token(user_id: str, role: str = "authenticated", ttl_minutes: int = 60) -> str:
@@ -59,14 +84,14 @@ def create_dev_token(user_id: str, role: str = "authenticated", ttl_minutes: int
 def verify_token(token: str) -> TokenClaims:
     """Verify a Clerk->Supabase JWT. Raises HTTPException 401 on any failure."""
     if not token:
-        _reject("missing bearer token")
+        _reject("missing bearer token", friendly=True)
     # Defense in depth: production must never degrade to signature-only
     # verification if settings were mutated after startup validation.
     if settings.environment == "production" and (
         not (settings.clerk_expected_issuer or "").strip()
         or not (settings.clerk_expected_audience or "").strip()
     ):
-        _reject("production issuer/audience not configured")
+        _reject("production issuer/audience not configured", friendly=True)
     try:
         payload = jwt.decode(
             token,
@@ -83,25 +108,25 @@ def verify_token(token: str) -> TokenClaims:
             },
         )
     except InvalidTokenError:
-        _reject("invalid or expired token")
+        _reject("invalid or expired token", friendly=True)
 
     if settings.clerk_expected_issuer and payload.get("iss") != settings.clerk_expected_issuer:
-        _reject("unexpected issuer")
+        _reject("unexpected issuer", friendly=True)
     if settings.clerk_expected_audience and payload.get("aud") != settings.clerk_expected_audience:
-        _reject("unexpected audience")
+        _reject("unexpected audience", friendly=True)
     if payload.get("role") != "authenticated":
-        _reject("role=authenticated required")
+        _reject("role=authenticated required", friendly=True)
 
     sub = payload.get("sub")
     if not sub:
-        _reject("missing sub claim")
+        _reject("missing sub claim", friendly=True)
     return TokenClaims(sub=str(sub), role="authenticated", iss=payload.get("iss"), aud=payload.get("aud"))
 
 
 def require_user(authorization: str | None = Header(default=None)) -> str:
     """FastAPI dependency -> verified user id (sub)."""
     if not authorization or not authorization.lower().startswith("bearer "):
-        _reject("missing bearer token")
+        _reject("missing bearer token", friendly=True)
     token = authorization.split(" ", 1)[1].strip()
     claims = verify_token(token)
     return claims.sub
@@ -111,7 +136,7 @@ def require_token(authorization: str | None = Header(default=None)) -> tuple[str
     """FastAPI dependency -> (user_id, raw_jwt) so tool calls can forward the
     caller's JWT for RLS. The raw token is request-scoped and never stored."""
     if not authorization or not authorization.lower().startswith("bearer "):
-        _reject("missing bearer token")
+        _reject("missing bearer token", friendly=True)
     token = authorization.split(" ", 1)[1].strip()
     claims = verify_token(token)
     return claims.sub, token

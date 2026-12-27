@@ -35,7 +35,7 @@
 | Freight price estimation | ✅ | `ls04_quote_agent` node |
 | Booking requests | ✅ | `create_shipment_request` + `confirm_request` behind approval gate |
 | Negotiation assistance | ❌ | Not implemented — Phase 2 backlog |
-| Shipment tracking | ❌ | `milestones` table exists but no API endpoint |
+| Shipment tracking | ✅ | `/portal/shipper/shipments/{id}/tracking` + `/api/tracking/{id}` (role-scoped, milestones via accepted offer's trip) |
 | Transporter recommendations | ✅ | `rank_candidates` ranks by score |
 
 ## Phase 3 — Autonomous Logistics Agent ⬜ NOT STARTED
@@ -52,7 +52,7 @@
 
 | Capability | Status |
 |------------|--------|
-| ePOD retrieval | ❌ | `milestones` table exists but no `/epod` endpoint |
+| ePOD retrieval | ✅ | `/portal/shipper/shipments/{id}/epod` (shipper-only delivery evidence) |
 
 ## Customer Support ✅ PARTIAL
 

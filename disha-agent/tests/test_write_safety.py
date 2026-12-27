@@ -56,7 +56,9 @@ def test_shipper_create_load_requires_weight():
     assert result.get("pending_action") is None
 
 
-def test_role_gate_blocks_unprofiled_write():
+def test_role_gate_allows_unprofiled_signed_in_user():
+    """Signed-in users can post loads with default shipper role even when
+    onboarding is incomplete (reduced commitment mode)."""
     result = _tool_call("unprofiled-writer", "create_shipment_request", {
         "origin": "Rourkela",
         "destination": "Ranchi",
@@ -64,8 +66,9 @@ def test_role_gate_blocks_unprofiled_write():
         "weight_tonnes": 8,
         "pickup_date": "2026-12-30",
     })
-    assert result.ok is False
-    assert "onboarding" in (result.error or "").lower()
+    assert result.ok is True
+    assert result.data["status"] == "pending"
+    assert result.data["row"]["shipper_user_id"] == "unprofiled-writer"
 
 
 def test_transporter_cannot_accept_own_offer():
@@ -97,7 +100,7 @@ def test_shipper_cannot_record_milestone():
         "trip_id": "TRIP-0001", "milestone": "loaded",
     })
     assert result.ok is False
-    assert "trucker" in (result.error or "").lower()
+    assert "own transporter" in (result.error or "").lower()
 
 
 def test_trucker_can_record_milestone_on_own_trip():

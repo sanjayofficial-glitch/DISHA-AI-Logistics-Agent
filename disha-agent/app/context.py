@@ -21,10 +21,30 @@ def clear_request_context() -> None:
 
 
 def current_user_id() -> str:
+    """Get current user ID from request context.
+    
+    Returns user_id string, or raises RuntimeError if not available.
+    Use safe_current_user_id() for graceful fallback.
+    """
     ctx = _request_ctx.get()
     if not ctx or not ctx.get("user_id"):
         raise RuntimeError("no request context")
     return ctx["user_id"]
+
+
+def safe_current_user_id() -> Optional[str]:
+    """Safely get current user ID with graceful fallback.
+    
+    Returns user_id string, or None if not available.
+    Never raises exceptions - ideal for reduced-commitment flows.
+    """
+    try:
+        ctx = _request_ctx.get()
+        if ctx and ctx.get("user_id"):
+            return str(ctx["user_id"])
+    except Exception:
+        pass
+    return None
 
 
 def current_token() -> str:

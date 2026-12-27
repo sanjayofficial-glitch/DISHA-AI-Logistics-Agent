@@ -1205,6 +1205,93 @@ def notifications(user_id: str = Depends(require_user), auth: tuple[str, str] = 
     return {"notifications": rows}
 
 
+@app.get("/portal/shipper/shipments/{request_id}/tracking")
+def portal_shipment_tracking(request_id: str, user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    """Portal-facing tracking: shipment status + milestone history for one
+    request. Visible to the shipper (owner) and to any transporter who has an
+    offer on that request."""
+    store = get_store(auth[1])
+    status = store.get_request_status(request_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="request not found")
+    if status.get("shipper_user_id") and status["shipper_user_id"] != user_id:
+        offers = store.get_request_offers(request_id)
+        has_offer = any(o.get("transporter_user_id") == user_id for o in offers)
+        if not has_offer:
+            raise HTTPException(status_code=403, detail="not authorized to track this request")
+    public_status = {k: v for k, v in status.items() if k != "shipper_user_id"}
+    # Resolve trip + milestones (requests have no trip_id; use accepted offer).
+    offers = store.get_request_offers(request_id)
+    trip_id = status.get("trip_id")
+    if not trip_id:
+        accepted = next(
+            (o for o in offers if str(o.get("status") or "").lower() == "accepted" and o.get("trip_id")),
+            None,
+        )
+        linked = accepted or next((o for o in offers if o.get("trip_id")), None)
+        trip_id = linked.get("trip_id") if linked else None
+    try:
+        milestones = store.get_milestones(trip_id) if trip_id else []
+    except Exception:
+        milestones = []
+    is_demo = bool(getattr(store, "is_demo_store", True))
+    return {
+        "request": public_status,
+        "trip_id": trip_id,
+        "milestones": milestones,
+        "milestones_count": len(milestones),
+        "last_milestone": milestones[-1].get("milestone") if milestones else None,
+        "last_update_at": milestones[-1].get("created_at") if milestones else None,
+        "is_demo": is_demo,
+        "source": "synthetic_seed_data" if is_demo else "live",
+    }
+
+
+@app.get("/portal/shipper/shipments/{request_id}/epod")
+def portal_shipment_epod(request_id: str, user_id: str = Depends(require_user), auth: tuple[str, str] = Depends(require_token)):
+    """ePOD (proof of delivery): confirms whether a shipment is delivered and
+    returns the milestone history as delivery evidence. Visible only to the
+    shipper who owns the request (a transporter's own trips surface via their
+    offer history, not this endpoint)."""
+    store = get_store(auth[1])
+    status = store.get_request_status(request_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="request not found")
+    if status.get("shipper_user_id") and status["shipper_user_id"] != user_id:
+        raise HTTPException(status_code=403, detail="only the shipper can retrieve ePOD for this shipment")
+    # Resolve trip via accepted offer (requests have no trip_id).
+    offers = store.get_request_offers(request_id)
+    accepted = next(
+        (o for o in offers if str(o.get("status") or "").lower() == "accepted"),
+        None,
+    )
+    trip_id = status.get("trip_id") or (accepted.get("trip_id") if accepted else None)
+    try:
+        milestones = store.get_milestones(trip_id) if trip_id else []
+    except Exception:
+        milestones = []
+    is_delivered = str(status.get("status") or "").lower() in ("confirmed", "matched", "completed", "delivered")
+    last = milestones[-1] if milestones else None
+    public_status = {k: v for k, v in status.items() if k != "shipper_user_id"}
+    is_demo = bool(getattr(store, "is_demo_store", True))
+    return {
+        "request_id": request_id,
+        "trip_id": trip_id,
+        "status": public_status.get("status"),
+        "delivered": is_delivered,
+        "confirmed_at": public_status.get("confirmed_at"),
+        "origin_city": public_status.get("origin_city"),
+        "destination_city": public_status.get("destination_city"),
+        "goods": public_status.get("goods"),
+        "weight_tonnes": public_status.get("weight_tonnes"),
+        "milestones": milestones,
+        "delivery_milestone": last.get("milestone") if last else None,
+        "delivery_at": last.get("created_at") if last else None,
+        "is_demo": is_demo,
+        "source": "synthetic_seed_data" if is_demo else "live",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Tracking — shipment status and milestone history
 # ---------------------------------------------------------------------------

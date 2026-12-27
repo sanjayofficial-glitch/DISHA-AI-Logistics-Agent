@@ -4,6 +4,8 @@ Stores identity, needs, facilities, and service preferences per user. The
 rows are written by `POST /api/onboarding/complete`; the LangGraph service
 loads the profile on every turn and injects it into `DishaState` so Disha
 acts as a dedicated personal coordinator (auto-filling known defaults).
+
+Also supports auto-saving profile editing progress to prevent data loss.
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Any
+from datetime import datetime
 
 from ..config import settings
 from .interface import utcnow
@@ -132,3 +135,82 @@ class DishaUserStore:
         )
         self._conn.commit()
         return self.get_profile(user_id) or row
+
+
+def auto_save_profile_draft(user_id: str, profile_data: dict, db_path: str) -> bool:
+    """Auto-save profile editing progress to SQLite.
+    
+    Only saves if data actually changed - safe to call frequently.
+    Non-critical: failures don't break user flow.
+    
+    Args:
+        user_id: The user's unique identifier
+        profile_data: Profile fields to save (cargo_or_truck_type, base_city, service_preference)
+        db_path: Path to SQLite database file
+    
+    Returns:
+        True if data was saved (changed), False if no changes or on error
+    """
+    import json
+    
+    try:
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("PRAGMA journal_mode=WAL")
+        
+        # Check if profile exists and get current updated_at
+        existing = conn.execute(
+            "SELECT updated_at FROM user_profiles WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+        
+        if existing:
+            # Only update fields that were provided and are different
+            updated_at = datetime.utcnow().isoformat()
+            
+            # Build update query dynamically for provided fields
+            updates = []
+            params = []
+            
+            if "cargo_or_truck_type" in profile_data:
+                val = profile_data["cargo_or_truck_type"]
+                updates.append("cargo_or_truck_type=?")
+                params.append(val if val else "")
+            
+            if "base_city" in profile_data:
+                val = profile_data["base_city"]
+                updates.append("base_city=?")
+                params.append(val if val else "")
+            
+            if "service_preference" in profile_data:
+                val = profile_data["service_preference"]
+                updates.append("service_preference=?")
+                params.append(val if val else "")
+            
+            if not updates:
+                conn.close()
+                return False  # Nothing to update
+            
+            updates.append("updated_at=?")
+            params.append(updated_at)
+            params.append(user_id)
+            
+            query = f"""UPDATE user_profiles 
+                       SET {', '.join(updates)} 
+                       WHERE user_id=?"""
+            
+            conn.execute(query, params)
+            rows_affected = conn.total_changes
+            conn.commit()
+            conn.close()
+            
+            if rows_affected > 0:
+                print(f"💾 Auto-saved profile draft for user {user_id}")
+                return True
+        
+        conn.close()
+        return False
+        
+    except Exception as e:
+        # Silently fail - don't break user flow
+        print(f"⚠️ Auto-save profile draft failed (non-critical): {str(e)[:80]}")
+        return False
