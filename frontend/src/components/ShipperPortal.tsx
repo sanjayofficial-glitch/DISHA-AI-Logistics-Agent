@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { chat, approve, reject, myRequests, myShipperOffers, acceptShipperOffer, rejectShipperOffer, counterShipperOffer, MarketplaceRequest, Offer, ApiError, PendingAction, OnboardingProfile } from "../lib/api";
+import { chat, approve, reject, myRequests, myShipperOffers, acceptShipperOffer, rejectShipperOffer, counterShipperOffer, getEpod, EpodResponse, MarketplaceRequest, Offer, ApiError, PendingAction, OnboardingProfile } from "../lib/api";
 import { DemoBadge } from "./DemoBadge";
 import { ApprovalCard } from "./ui/ApprovalCard";
 import { GlassCard } from "./ui/GlassCard";
@@ -45,6 +45,9 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
   const [pendingThreadId, setPendingThreadId] = useState<string | null>(null);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [counterInputs, setCounterInputs] = useState<Record<string, string>>({});
+  const [epod, setEpod] = useState<EpodResponse | null>(null);
+  const [epodBusy, setEpodBusy] = useState(false);
+  const [epodError, setEpodError] = useState<string | null>(null);
 
   // Pre-filter the portal with the onboarding defaults once they load.
   useEffect(() => {
@@ -223,6 +226,19 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
     }
   }
 
+  async function loadEpod(requestId: string) {
+    setEpodBusy(true);
+    setEpodError(null);
+    setEpod(null);
+    try {
+      setEpod(await getEpod(requestId));
+    } catch (e) {
+      setEpodError(e instanceof Error ? e.message : "could not load ePOD");
+    } finally {
+      setEpodBusy(false);
+    }
+  }
+
   const inputCls =
     "bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-disha-600/60 w-full";
 
@@ -344,7 +360,7 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
           className="press w-full flex items-center justify-center gap-2 bg-disha-600 hover:bg-disha-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-40 transition-colors min-h-[44px] shadow-glow-amber"
         >
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
-          Find my truck
+          Post load request
         </button>
       </GlassCard>
 
@@ -396,6 +412,14 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
               >
                 Track this shipment
               </a>
+              <button
+                type="button"
+                onClick={() => void loadEpod(r.id)}
+                disabled={epodBusy}
+                className="ml-3 inline-block text-[11px] text-emerald-300 hover:text-emerald-200 underline mt-2 disabled:opacity-50"
+              >
+                View ePOD
+              </button>
             </div>
           ))}
         </div>
@@ -454,6 +478,48 @@ export function ShipperPortal({ profile }: { profile?: OnboardingProfile | null 
         )}
       </GlassCard>
     </div>
+    {(epod || epodError || epodBusy) && (
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="Electronic proof of delivery">
+        <GlassCard className="p-5 w-full max-w-lg max-h-[85vh] overflow-y-auto">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-bold text-slate-50">ePOD — proof of delivery</h2>
+            <button type="button" onClick={() => { setEpod(null); setEpodError(null); }} className="text-xs text-slate-400 hover:text-slate-200 underline">Close</button>
+          </div>
+          {epodBusy && <p className="text-xs text-slate-400" role="status">Loading ePOD…</p>}
+          {epodError && <p className="text-xs text-red-400">{epodError}</p>}
+          {epod && (
+            <div className="space-y-3 text-xs text-slate-300">
+              <div>
+                Request <span className="font-mono">{epod.request_id}</span> · status{" "}
+                <span className="font-semibold text-slate-100">{epod.status ?? "—"}</span>
+              </div>
+              <div className={epod.delivered ? "text-emerald-300 font-semibold" : "text-amber-300 font-semibold"}>
+                {epod.delivered ? "Delivered — delivery evidence recorded." : "Not delivered yet — no delivery evidence recorded."}
+              </div>
+              {epod.delivery_at && <div>Delivered at: {new Date(epod.delivery_at).toLocaleString()}</div>}
+              <div>
+                <div className="font-semibold text-slate-200 mb-1">Milestones</div>
+                {epod.milestones.length === 0 ? (
+                  <p className="text-slate-500">No milestone history yet.</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {epod.milestones.map((m) => (
+                      <li key={m.id}>{m.milestone.replace(/_/g, " ")}{m.note ? ` — ${m.note}` : ""} · {new Date(m.created_at).toLocaleString()}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              {!!epod.delivery_proofs?.length && (
+                <div>
+                  <div className="font-semibold text-slate-200 mb-1">Delivery proofs</div>
+                  <pre className="whitespace-pre-wrap rounded-lg border border-slate-700 bg-slate-950 p-2 text-[10px] text-slate-400">{JSON.stringify(epod.delivery_proofs, null, 2)}</pre>
+                </div>
+              )}
+            </div>
+          )}
+        </GlassCard>
+      </div>
+    )}
     <NotificationsPanel />
     </>
   );

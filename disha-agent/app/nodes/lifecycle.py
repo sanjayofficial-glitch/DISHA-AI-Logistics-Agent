@@ -989,7 +989,34 @@ def cargo_compatibility(state: DishaState) -> DishaState:
     state["candidates"] = result["candidates"]
     state["compatibility_check"] = result
 
-    notes = result["compatibility_notes"]
+    # The matchmaker already rendered candidate lines into reply/match_summary
+    # (and an LLM summary may quote IDs in prose). Blocked candidates must not
+    # survive there: drop any line mentioning a blocked ID and renumber the
+    # remaining numbered candidate lines cleanly.
+    blocked_ids = [str(b.get("id")) for b in result.get("blocked", []) if b.get("id")]
+    if blocked_ids:
+        for _key in ("reply", "match_summary"):
+            _text = state.get(_key) or ""
+            if not _text:
+                continue
+            _lines = [
+                ln for ln in str(_text).splitlines()
+                if not any(bid in ln for bid in blocked_ids)
+            ]
+            _renumbered: list[str] = []
+            _n = 1
+            for _ln in _lines:
+                if re.match(r"\s*\d+\.\s", _ln):
+                    _ln = re.sub(r"^\s*\d+\.\s", f"{_n}. ", _ln)
+                    _n += 1
+                _renumbered.append(_ln)
+            state[_key] = "\n".join(_renumbered).strip()
+
+    notes = list(result["compatibility_notes"])
+    if blocked_ids:
+        notes.append(
+            f"{len(blocked_ids)} candidate(s) removed for cargo incompatibility"
+        )
     if notes:
         note_text = "Compatibility notes: " + "; ".join(notes)
         state["reply"] = (state.get("reply", "") + "\n\n" + note_text).strip()
@@ -1007,6 +1034,10 @@ def cargo_compatibility(state: DishaState) -> DishaState:
 # ---------------------------------------------------------------------------
 
 # Configurable base rate (INR per tonne) — overridable via env var.
+# FLAG: the 200.0 default is a fixture/planning assumption, NOT a verified
+# market rate. Calibrate DISHA_BASE_RATE_PER_TONNE in staging against real
+# quotes; until then every computed price stays labelled estimate/indicative
+# (never `verified`) by _price_classification/ls04_quote_agent below.
 _BASE_RATE_PER_TONNE = float(os.environ.get("DISHA_BASE_RATE_PER_TONNE", "200.0"))
 
 _VEHICLE_MULTIPLIERS = {

@@ -1,27 +1,26 @@
--- DISHA Supabase schema for LoadSaathi integration
--- Run this in the LoadSaathi Supabase SQL Editor.
--- Creates missing tables (user_profiles, disha_idempotency_keys, milestones,
--- support_tickets) and enables RLS + policies on every table DISHA reads or
--- writes through the caller JWT. Idempotent and safe against LoadSaathi
--- production schema: user_profiles is dropped first when it exists as a view,
--- every ALTER TABLE / CREATE INDEX is guarded, and policies use
--- DROP POLICY IF EXISTS + CREATE POLICY.
+-- ===========================================================================
+-- WARNING — DISHA-ONLY ADDITIVE SCHEMA. STAGING ONLY.
+-- ===========================================================================
+-- This file is STRICTLY for DISHA-only additive tables in a STAGING
+-- Supabase project. It must NEVER be run against production LoadSaathi.
+--
+-- It intentionally does NOT:
+--   * drop/recreate any LoadSaathi view (no DROP VIEW ... CASCADE, ever);
+--   * enable RLS on, or create/replace policies for, LoadSaathi-owned
+--     tables (`requests`, `notifications`, `driver_locations`, `trips`,
+--     `shipment_requests`, `shipments`). LoadSaathi owns those policies.
+--
+-- It only creates DISHA-owned tables (`user_profiles`,
+-- `disha_idempotency_keys`, `milestones`, `support_tickets`) with their own
+-- RLS policies, plus one guarded additive unique index (one accepted offer
+-- per shipment). If `user_profiles` already exists as a LoadSaathi view in
+-- staging, stop and resolve that conflict manually in staging — this file
+-- will not drop it for you.
+-- ===========================================================================
 
 -- ---------------------------------------------------------------------------
--- 1. user_profiles — Disha onboarding profile linked to Clerk sub
---    LoadSaathi production has users.user_type, not user_profiles.
---    If user_profiles exists as a view (not a table), drop it first so the
---    subsequent ALTER TABLE / CREATE POLICY steps target a real table.
+-- 1. user_profiles — DISHA onboarding profile (DISHA-owned table)
 -- ---------------------------------------------------------------------------
-do $$
-begin
-  if exists (
-    select 1 from pg_views where schemaname = 'public' and viewname = 'user_profiles'
-  ) then
-    execute 'drop view if exists public.user_profiles cascade';
-  end if;
-end $$;
-
 create table if not exists public.user_profiles (
   id uuid primary key default gen_random_uuid(),
   user_id text unique not null,
@@ -83,82 +82,9 @@ create policy "users manage own idempotency keys" on public.disha_idempotency_ke
   with check (auth.uid()::text = user_id);
 
 -- ---------------------------------------------------------------------------
--- 3. RLS on existing LoadSaathi tables — caller JWT (auth.uid()) is the boundary
+-- 3. Additive index only (no policies on LoadSaathi tables)
+--    Database-level duplicate guard: at most one accepted offer per shipment.
 -- ---------------------------------------------------------------------------
-
--- trips (trucker availability) — LoadSaathi uses trucker_id
-do $$
-begin
-  if exists (
-    select 1 from information_schema.tables
-    where table_schema = 'public' and table_name = 'trips'
-  )
-  and not exists (
-    select 1 from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname = 'trips' and c.relrowsecurity
-  ) then
-    execute 'alter table public.trips enable row level security';
-  end if;
-end $$;
-drop policy if exists "trips read own or pending" on public.trips;
-create policy "trips read own or pending" on public.trips
-  for select using (auth.uid()::text = trucker_id or status = 'active');
-
--- requests (shipper loads) — LoadSaathi uses shipper_id; there are NO
--- origin_city / destination_city columns on requests, so no pending-dedupe
--- index is created here (the idempotency guard lives on shipment_requests).
-do $$
-begin
-  if exists (
-    select 1 from information_schema.tables
-    where table_schema = 'public' and table_name = 'requests'
-  )
-  and not exists (
-    select 1 from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname = 'requests' and c.relrowsecurity
-  ) then
-    execute 'alter table public.requests enable row level security';
-  end if;
-end $$;
-drop policy if exists "requests read own or pending" on public.requests;
-create policy "requests read own or pending" on public.requests
-  for select using (auth.uid()::text = shipper_id or status = 'pending');
-drop policy if exists "requests insert own" on public.requests;
-create policy "requests insert own" on public.requests
-  for insert with check (auth.uid()::text = shipper_id);
-drop policy if exists "requests update own" on public.requests;
-create policy "requests update own" on public.requests
-  for update using (auth.uid()::text = shipper_id);
-
--- shipment_requests (offers) — LoadSaathi uses shipment_id, trucker_id, shipper_id
-do $$
-begin
-  if exists (
-    select 1 from information_schema.tables
-    where table_schema = 'public' and table_name = 'shipment_requests'
-  )
-  and not exists (
-    select 1 from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname = 'shipment_requests' and c.relrowsecurity
-  ) then
-    execute 'alter table public.shipment_requests enable row level security';
-  end if;
-end $$;
-drop policy if exists "offers read own request or own offer" on public.shipment_requests;
-create policy "offers read own request or own offer" on public.shipment_requests
-  for select using (
-    auth.uid()::text = shipper_id or
-    auth.uid()::text = trucker_id or
-    exists (select 1 from public.shipments s where s.id = shipment_requests.shipment_id and s.shipper_id = auth.uid()::text)
-  );
-drop policy if exists "offers insert own trucker" on public.shipment_requests;
-create policy "offers insert own trucker" on public.shipment_requests
-  for insert with check (auth.uid()::text = trucker_id);
-
--- Database-level duplicate guard: at most one accepted offer per shipment
 do $$
 begin
   if exists (
@@ -176,70 +102,7 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- 4. notifications (exists in LoadSaathi: user_id, message, is_read default
---    false, type, title, related_trip_id, related_shipment_request_id)
--- ---------------------------------------------------------------------------
-do $$
-begin
-  if exists (
-    select 1 from information_schema.tables
-    where table_schema = 'public' and table_name = 'notifications'
-  )
-  and not exists (
-    select 1 from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname = 'notifications' and c.relrowsecurity
-  ) then
-    execute 'alter table public.notifications enable row level security';
-  end if;
-end $$;
-drop policy if exists "notifications read own" on public.notifications;
-create policy "notifications read own" on public.notifications
-  for select using (auth.uid()::text = user_id);
-drop policy if exists "notifications counterparty insert" on public.notifications;
-create policy "notifications counterparty insert" on public.notifications
-  for insert with check (
-    auth.uid()::text = user_id
-    OR EXISTS (
-      SELECT 1 FROM public.shipment_requests sr
-      WHERE sr.id = notifications.related_shipment_request_id
-        AND (sr.trucker_id = auth.uid()::text OR sr.shipper_id = auth.uid()::text)
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.trips t
-      WHERE t.id = notifications.related_trip_id
-        AND t.trucker_id = auth.uid()::text
-    )
-  );
-
--- ---------------------------------------------------------------------------
--- 5. driver_locations (exists in LoadSaathi; used for tracking)
--- ---------------------------------------------------------------------------
-do $$
-begin
-  if exists (
-    select 1 from information_schema.tables
-    where table_schema = 'public' and table_name = 'driver_locations'
-  )
-  and not exists (
-    select 1 from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname = 'driver_locations' and c.relrowsecurity
-  ) then
-    execute 'alter table public.driver_locations enable row level security';
-  end if;
-end $$;
-drop policy if exists "driver locations read own trip" on public.driver_locations;
-create policy "driver locations read own trip" on public.driver_locations
-  for select using (
-    auth.uid()::text = driver_id
-    OR EXISTS (
-      SELECT 1 FROM public.trips t WHERE t.id = driver_locations.trip_id AND t.trucker_id = auth.uid()::text
-    )
-  );
-
--- ---------------------------------------------------------------------------
--- 6. Disha-specific tables — milestones and support_tickets do not exist yet
+-- 4. Disha-specific tables — milestones and support_tickets
 -- ---------------------------------------------------------------------------
 create table if not exists public.milestones (
   id text primary key default gen_random_uuid()::text,
@@ -308,5 +171,5 @@ create policy "tickets insert own" on public.support_tickets
   for insert with check (auth.uid()::text = user_id);
 
 -- ---------------------------------------------------------------------------
--- End of schema
+-- End of schema (DISHA-only additive, staging only)
 -- ---------------------------------------------------------------------------

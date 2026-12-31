@@ -1270,8 +1270,28 @@ def portal_shipment_epod(request_id: str, user_id: str = Depends(require_user), 
         milestones = store.get_milestones(trip_id) if trip_id else []
     except Exception:
         milestones = []
-    is_delivered = str(status.get("status") or "").lower() in ("confirmed", "matched", "completed", "delivered")
-    last = milestones[-1] if milestones else None
+    delivered_milestone = next(
+        (m for m in reversed(milestones) if str(m.get("milestone") or "").lower() == "delivered"),
+        None,
+    )
+    delivery_proofs: list = []
+    if hasattr(store, "get_delivery_proofs"):
+        try:
+            delivery_proofs = store.get_delivery_proofs(request_id, trip_id) or []
+        except Exception:
+            delivery_proofs = []
+    # Delivered ONLY on terminal status, a `delivered` milestone, or an
+    # accepted/auto-accepted delivery proof. Submitted/disputed/rejected
+    # proofs and `confirmed`/`matched` (booked) never count as delivered.
+    accepted_proofs = [
+        p for p in delivery_proofs
+        if str(p.get("status") or "").strip().lower() in ("accepted", "auto_accepted")
+    ]
+    is_delivered = (
+        str(status.get("status") or "").lower() in ("completed", "delivered")
+        or delivered_milestone is not None
+        or bool(accepted_proofs)
+    )
     public_status = {k: v for k, v in status.items() if k != "shipper_user_id"}
     is_demo = bool(getattr(store, "is_demo_store", True))
     return {
@@ -1285,8 +1305,9 @@ def portal_shipment_epod(request_id: str, user_id: str = Depends(require_user), 
         "goods": public_status.get("goods"),
         "weight_tonnes": public_status.get("weight_tonnes"),
         "milestones": milestones,
-        "delivery_milestone": last.get("milestone") if last else None,
-        "delivery_at": last.get("created_at") if last else None,
+        "delivery_proofs": delivery_proofs,
+        "delivery_milestone": delivered_milestone.get("milestone") if delivered_milestone else None,
+        "delivery_at": delivered_milestone.get("created_at") if delivered_milestone else None,
         "is_demo": is_demo,
         "source": "synthetic_seed_data" if is_demo else "live",
     }

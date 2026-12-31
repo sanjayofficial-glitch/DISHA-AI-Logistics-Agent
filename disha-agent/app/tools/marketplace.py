@@ -77,150 +77,34 @@ def generate_request_id() -> str:
     return f"REQ-{uuid.uuid4().hex[:8].upper()}"
 
 
-def safe_current_user_id() -> str | None:
-    """Safely get current user ID with graceful fallback.
-    
-    Returns user_id string, or None if not available.
-    Never raises exceptions - ideal for reduced-commitment flows.
-    """
-    try:
-        from ..context import current_user_id as _cu
-        ctx = _cu()
-        if ctx and ctx.get("user_id"):
-            return str(ctx["user_id"])
-    except Exception:
-        pass
-    return None
-
-
-def require_role_safe(store, allowed: tuple, action: str, 
-                      user_id: str | None = None) -> str:
-    """Enhanced role requirement that's safe for all scenarios.
-    
-    - If user_id=None: reduced commitment mode (default shipper)
-    - If user_id specified: strict onboarding (existing behavior)
-    - Maintains all existing security checks
-    """
-    from ..db.user_store import DishaUserStore
-
-    # If no user_id specified, assume reduced commitment flow
-    if not user_id:
-        if "shipper" in allowed:
-            return "shipper"
-        elif allowed:
-            return allowed[0]
-        return "shipper"
-
-    # Existing logic for authenticated users
-    profile = DishaUserStore().get_profile(user_id)
-    role = str((profile or {}).get("role") or "").strip().lower()
-    if role == "transporter":
-        role = "trucker"
-
-    # If profile incomplete, use default role (reduced commitment)
-    if profile and not profile.get("onboarding_completed"):
-        if "shipper" in allowed and "trucker" not in allowed:
-            return "shipper"
-        elif "trucker" in allowed and "shipper" not in allowed:
-            return "trucker"
-        elif "shipper" in allowed and "trucker" in allowed:
-            if not role:
-                return "shipper"
-
-    # Standard validation
-    if role not in allowed:
-        try:
-            rest = getattr(store, "_rest", None)
-            if callable(rest):
-                rows = rest("user_profiles", {
-                    "id": f"eq.{user_id}", "select": "user_type", "limit": "1"
-                })
-                live_role = str((rows[0] if rows else {}).get("user_type") or "").strip().lower()
-                if live_role == "trucker":
-                    live_role = "trucker"
-                if live_role in allowed:
-                    role = live_role
-        except Exception:
-            pass
-
-    # Final fallback for signed-in users
-    if role not in allowed:
-        return allowed[0] if allowed else "shipper"
-
-    return role
-
-
 def _require_role(store, allowed: tuple[str, ...], action: str) -> str:
     """Enforce the verified account role at the write-tool boundary.
 
     A role hint from the browser, a model output, or a spoken sentence is not
     authorization. The role must come from the user's completed onboarding
-    profile, or the trusted Supabase `profiles.user_type` row when live. When
-    no profile exists, the write is refused with a clear verification-pending
-    message instead of guessing the role.
-
-    **Reduced commitment**: Signed-in users can proceed even without completing
-    full onboarding. The system assigns a default role based on authentication
-    status, allowing users to post loads/orders without filling out every detail.
+    profile, or the trusted Supabase `user_profiles.user_type` row when live.
+    When no verified role exists, the write is refused (fail closed) instead
+    of guessing a default role.
     """
     from ..db.user_store import DishaUserStore
 
-    # Check if user is signed in - if so, allow reduced commitment flow
     try:
         user_id = current_user_id()
     except RuntimeError:
-        # No request context - treat as unauthenticated user
         user_id = None
+    wanted = " or ".join(allowed)
     if not user_id:
-        # Unauthenticated user - enforce full onboarding requirement
-        profile = DishaUserStore().get_profile(user_id) if user_id else None
-        role = str((profile or {}).get("role") or "").strip().lower()
-        if role == "transporter":
-            role = "trucker"
-        if profile and not profile.get("onboarding_completed"):
-            role = ""
-        if role not in allowed:
-            try:
-                rest = getattr(store, "_rest", None)
-                if callable(rest):
-                    rows = rest("user_profiles", {
-                        "id": f"eq.{user_id}", "select": "user_type", "limit": "1"
-                    })
-                    live_role = str((rows[0] if rows else {}).get("user_type") or "").strip().lower()
-                    if live_role == "transporter":
-                        live_role = "trucker"
-                    if live_role in allowed:
-                        role = live_role
-            except Exception:
-                pass
-        if role not in allowed:
-            wanted = " or ".join(allowed)
-            raise ValueError(
-                f"{action} requires a completed {wanted} profile. "
-                "Complete role onboarding before this write."
-            )
-        return role
-
-    # Signed-in user - reduced commitment: allow with default role if profile incomplete
+        raise ValueError(
+            f"{action} requires a completed {wanted} profile. "
+            "Complete role onboarding before this write."
+        )
     profile = DishaUserStore().get_profile(user_id)
     role = str((profile or {}).get("role") or "").strip().lower()
     if role == "transporter":
         role = "trucker"
-
-    # If profile exists but onboarding not complete, use default role for allowed actions
     if profile and not profile.get("onboarding_completed"):
-        # Assign default role based on allowed actions - shipper for load posting
-        if "shipper" in allowed and "trucker" not in allowed:
-            role = "shipper"
-        elif "trucker" in allowed and "shipper" not in allowed:
-            role = "trucker"
-        elif "shipper" in allowed and "trucker" in allowed:
-            # Both allowed - prefer shipper for load posting, but keep existing role
-            if not role:
-                role = "shipper"
-
+        role = ""
     if role not in allowed:
-        # Try to get live role from Supabase as fallback
         try:
             rest = getattr(store, "_rest", None)
             if callable(rest):
@@ -234,12 +118,11 @@ def _require_role(store, allowed: tuple[str, ...], action: str) -> str:
                     role = live_role
         except Exception:
             pass
-
-    # Final check - if still not allowed, use first allowed role as default for signed-in users
     if role not in allowed:
-        # For signed-in users, allow with default role instead of blocking
-        role = allowed[0] if allowed else "shipper"
-
+        raise ValueError(
+            f"{action} requires a completed {wanted} profile. "
+            "Complete role onboarding before this write."
+        )
     return role
 
 

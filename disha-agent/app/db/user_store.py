@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 from datetime import datetime
@@ -49,6 +50,8 @@ class DishaUserStore:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._lock = threading.Lock()
         self._conn.executescript(SCHEMA)
         self._conn.commit()
 
@@ -98,43 +101,44 @@ class DishaUserStore:
             "onboarding_completed": 1 if profile.get("onboarding_completed", True) else 0,
             "updated_at": now,
         }
-        existing = self._conn.execute(
-            "SELECT created_at FROM user_profiles WHERE user_id=?", (user_id,)
-        ).fetchone()
-        created_at = existing["created_at"] if existing else now
-        row["created_at"] = created_at
-        self._conn.execute(
-            """INSERT INTO user_profiles (
-                user_id, role, display_name, company_or_fleet_name, base_city,
-                preferred_language, cargo_or_truck_type, typical_capacity_tons,
-                preferred_corridors, facilities, service_preference,
-                onboarding_completed, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                role=excluded.role,
-                display_name=excluded.display_name,
-                company_or_fleet_name=excluded.company_or_fleet_name,
-                base_city=excluded.base_city,
-                preferred_language=excluded.preferred_language,
-                cargo_or_truck_type=excluded.cargo_or_truck_type,
-                typical_capacity_tons=excluded.typical_capacity_tons,
-                preferred_corridors=excluded.preferred_corridors,
-                facilities=excluded.facilities,
-                service_preference=excluded.service_preference,
-                onboarding_completed=excluded.onboarding_completed,
-                updated_at=excluded.updated_at
-            """,
-            (
-                row["user_id"], row["role"], row["display_name"],
-                row["company_or_fleet_name"], row["base_city"],
-                row["preferred_language"], row["cargo_or_truck_type"],
-                row["typical_capacity_tons"], row["preferred_corridors"],
-                row["facilities"], row["service_preference"],
-                row["onboarding_completed"], created_at, now,
-            ),
-        )
-        self._conn.commit()
-        return self.get_profile(user_id) or row
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT created_at FROM user_profiles WHERE user_id=?", (user_id,)
+            ).fetchone()
+            created_at = existing["created_at"] if existing else now
+            row["created_at"] = created_at
+            self._conn.execute(
+                """INSERT INTO user_profiles (
+                    user_id, role, display_name, company_or_fleet_name, base_city,
+                    preferred_language, cargo_or_truck_type, typical_capacity_tons,
+                    preferred_corridors, facilities, service_preference,
+                    onboarding_completed, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    role=excluded.role,
+                    display_name=excluded.display_name,
+                    company_or_fleet_name=excluded.company_or_fleet_name,
+                    base_city=excluded.base_city,
+                    preferred_language=excluded.preferred_language,
+                    cargo_or_truck_type=excluded.cargo_or_truck_type,
+                    typical_capacity_tons=excluded.typical_capacity_tons,
+                    preferred_corridors=excluded.preferred_corridors,
+                    facilities=excluded.facilities,
+                    service_preference=excluded.service_preference,
+                    onboarding_completed=excluded.onboarding_completed,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    row["user_id"], row["role"], row["display_name"],
+                    row["company_or_fleet_name"], row["base_city"],
+                    row["preferred_language"], row["cargo_or_truck_type"],
+                    row["typical_capacity_tons"], row["preferred_corridors"],
+                    row["facilities"], row["service_preference"],
+                    row["onboarding_completed"], created_at, now,
+                ),
+            )
+            self._conn.commit()
+            return self.get_profile(user_id) or row
 
 
 def auto_save_profile_draft(user_id: str, profile_data: dict, db_path: str) -> bool:
@@ -156,6 +160,7 @@ def auto_save_profile_draft(user_id: str, profile_data: dict, db_path: str) -> b
     try:
         conn = sqlite3.connect(str(db_path))
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         
         # Check if profile exists and get current updated_at
         existing = conn.execute(

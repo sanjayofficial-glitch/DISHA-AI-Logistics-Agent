@@ -183,7 +183,17 @@ export async function chat(message: string, threadId?: string, idempotencyKey?: 
       ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
     }),
   });
-  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      const d = body?.detail ?? body?.error;
+      if (d) detail = typeof d === "string" ? d : JSON.stringify(d);
+    } catch {
+      /* non-JSON error body: keep statusText */
+    }
+    throw new ApiError(res.status, detail);
+  }
   const text = await res.text();
   const chunks: string[] = [];
   let done: ChatDone | null = null;
@@ -659,6 +669,32 @@ export async function trackingRecordMilestone(
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+// ---------------------------------------------------------------------------
+// ePOD (proof of delivery) — shipper-owned endpoint
+// ---------------------------------------------------------------------------
+
+export interface EpodResponse {
+  request_id: string;
+  trip_id: string | null;
+  status: string | null;
+  delivered: boolean;
+  confirmed_at: string | null;
+  origin_city: string | null;
+  destination_city: string | null;
+  goods: string | null;
+  weight_tonnes: number | null;
+  milestones: TrackingMilestone[];
+  delivery_proofs?: Array<Record<string, unknown>>;
+  delivery_milestone: string | null;
+  delivery_at: string | null;
+  is_demo: boolean;
+  source: string;
+}
+
+export async function getEpod(requestId: string): Promise<EpodResponse> {
+  return apiJson<EpodResponse>(`/portal/shipper/shipments/${encodeURIComponent(requestId)}/epod`);
 }
 
 // ---------------------------------------------------------------------------

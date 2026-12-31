@@ -550,6 +550,21 @@ class SQLiteStore(MarketplaceStore):
                 raise ValueError("a request can only be confirmed after an offer is accepted")
         return self.get_request(request_id) or req
 
+    def _update_linked_request_status(self, trip_id: str, new_status: str) -> None:
+        """Advance linked requests.status when a trip progresses.
+
+        `confirmed` is kept only before transit starts; picked_up/in_transit
+        moves the booking to in_transit, finishing moves it to delivered.
+        Never regress a delivered request back to in_transit.
+        """
+        guard = "" if new_status == "delivered" else " AND status != 'delivered'"
+        self._exec(
+            "UPDATE requests SET status=? "
+            "WHERE id IN (SELECT request_id FROM shipment_requests WHERE trip_id=? AND status='accepted')"
+            + guard,
+            (new_status, trip_id),
+        )
+
     def record_milestone(self, trip_id: str, user_id: str, milestone: str, note: str = "") -> dict:
         mid = f"MIL-{uuid.uuid4().hex[:8].upper()}"
         row = {
@@ -565,6 +580,8 @@ class SQLiteStore(MarketplaceStore):
             "VALUES (?,?,?,?,?,?)",
             (mid, trip_id, user_id, milestone, note, row["created_at"]),
         )
+        if str(milestone or "").strip().lower() in ("picked_up", "in_transit"):
+            self._update_linked_request_status(trip_id, "in_transit")
         return row
 
     def get_milestones(self, trip_id: str) -> list[dict]:
@@ -692,6 +709,7 @@ class SQLiteStore(MarketplaceStore):
                 (f"{trip.get('note', '')} [finished:{summary}]", trip_id),
             )
             self._conn.commit()
+        self._update_linked_request_status(trip_id, "delivered")
         # Record a delivery milestone as the finish record
         self.record_milestone(trip_id, user_id, "delivered", note or summary)
         return {

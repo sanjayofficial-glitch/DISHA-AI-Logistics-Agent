@@ -24,6 +24,37 @@ tools, and the frontend see one contract regardless of backend store.
 `milestones` / `support_tickets` tables do not exist in the production
 project yet (see supabase/schema.sql); those methods will error live
 until the tables are created there.
+
+Verified LoadSaathi RPC signatures (LOAD-SAATHI-APP- migrations; DISHA
+currently calls only `create_notification` — the rest are recorded here
+so offer/lifecycle wiring can move to RPCs in staging without guessing):
+  create_notification(p_user_id text, p_message text,
+    p_type text DEFAULT 'info', p_title text DEFAULT NULL,
+    p_action_url text DEFAULT NULL, p_related_trip_id uuid DEFAULT NULL,
+    p_related_shipment_request_id uuid DEFAULT NULL) RETURNS void
+    -- 20261103120000_security_remediation_audit_run1.sql:142
+  decide_shipment_offer(p_shipment_request_id uuid, p_decision text)
+    RETURNS jsonb  -- 20261219000003_unify_offer_lifecycle.sql:206
+  insert_shipment_request(p_shipment_id uuid, p_trucker_id text,
+    p_shipper_id text, p_price numeric, p_message text,
+    p_trip_id uuid DEFAULT NULL, p_vehicle_type text DEFAULT NULL)
+    RETURNS jsonb  -- 20261219000003:121
+  update_shipment_lifecycle(p_shipment_id uuid, p_stage text)
+    RETURNS jsonb  -- 20261219000003:319
+  start_trip(p_trip_id uuid) RETURNS jsonb
+    -- 20261219000002_capacity_and_guards.sql:626
+  mark_trip_delivered(p_trip_id uuid, p_proof_id uuid) RETURNS jsonb
+    -- 20261206_epod_security_fixes.sql:20 (proof_id mandatory)
+  complete_trip(p_trip_id uuid) RETURNS jsonb
+    -- 20261206_epod_security_fixes.sql:92
+  create_delivery_proof(p_trip_id uuid, p_shipment_id uuid,
+    p_photo_url text, p_geo jsonb, p_note text,
+    p_paperwork_handed_over boolean) RETURNS jsonb
+    -- 20261206_epod_security_fixes.sql:154
+  shipper_accept_epod(p_proof_id uuid, p_otp text) RETURNS jsonb
+    -- 20261201_delivery_proofs_and_epod.sql:530
+  shipper_dispute_epod(p_proof_id uuid, p_reason text) RETURNS jsonb
+    -- 20261201_delivery_proofs_and_epod.sql:630
 """
 from __future__ import annotations
 
@@ -380,11 +411,61 @@ class SupabaseStore(MarketplaceStore):
         return _map_offer(row, weight)
 
     def send_notification(self, user_id: str, type_: str, title: str, body: str) -> dict:
+        # LoadSaathi notifications are written via the SECURITY DEFINER
+        # `create_notification` RPC (the app's own write path), not a direct
+        # table insert: a cross-user direct INSERT is denied by own-row RLS
+        # under the caller's JWT.
+        # Verified signature (LOAD-SAATHI-APP- migrations
+        # 20261019120001_fix_clerk_auth_rpcs.sql:213 /
+        # 20261103120000_security_remediation_audit_run1.sql:142):
+        #   create_notification(p_user_id text, p_message text,
+        #     p_type text DEFAULT 'info', p_title text DEFAULT NULL,
+        #     p_action_url text DEFAULT NULL, p_related_trip_id uuid DEFAULT NULL,
+        #     p_related_shipment_request_id uuid DEFAULT NULL) RETURNS void
         message = f"{title}: {body}" if title and body else (title or body)
-        return self._insert("notifications", {
-            "user_id": user_id, "type": type_, "message": message,
-            "created_at": utcnow(),
-        })
+        resp = self._client.post(
+            "/rest/v1/rpc/create_notification",
+            json={
+                "p_user_id": user_id,
+                "p_message": message,
+                "p_type": type_,
+                "p_title": title or None,
+            },
+        )
+        resp.raise_for_status()
+        try:
+            data = resp.json()
+        except Exception:
+            data = {}
+        if isinstance(data, list):
+            return data[0] if data else {}
+        return data if isinstance(data, dict) else {"id": None, "user_id": user_id}
+
+    def get_delivery_proofs(
+        self, request_id: str | None = None, trip_id: str | None = None
+    ) -> list[dict]:
+        """Delivery-proof rows for ePOD (Supabase only).
+
+        Verified against LOAD-SAATHI-APP- 20261201_delivery_proofs_and_epod.sql:
+        `delivery_proofs(id, trip_id, shipment_id, photo_url, geo, note,
+        paperwork_handed_over, status, otp_hash, otp_salt, otp_attempts,
+        otp_locked_until, accepted_at, disputed_at, decided_by, created_at,
+        updated_at)` with status CHECK in
+        ('submitted','accepted','disputed','auto_accepted','rejected').
+        Tries `shipment_id` first, then `trip_id`; degrades to [] (never
+        raises) so ePOD can still fall back to milestone evidence.
+        """
+        attempts: list[dict[str, str]] = []
+        if request_id:
+            attempts.append({"shipment_id": f"eq.{request_id}", "order": "created_at"})
+        if trip_id:
+            attempts.append({"trip_id": f"eq.{trip_id}", "order": "created_at"})
+        for params in attempts:
+            try:
+                return self._rest("delivery_proofs", params)
+            except Exception:
+                continue
+        return []
 
     def accept_offer(self, offer_id: str) -> dict:
         rows = self._rest("shipment_requests", {"id": f"eq.{offer_id}"})
@@ -431,7 +512,7 @@ class SupabaseStore(MarketplaceStore):
             raise KeyError("offer not found")
         if str(rows[0].get("status") or "").lower() != "pending":
             raise ValueError("only pending offers can be rejected")
-        updated = self._patch_pending("shipment_requests", offer_id, {"status": "rejected", "updated_at": utcnow()})
+        updated = self._patch_pending("shipment_requests", offer_id, {"status": "declined", "updated_at": utcnow()})
         if updated is None:
             raise ValueError("only pending offers can be rejected")
         return _map_offer(updated, self._shipment_weight(updated.get("shipment_id"), {}))
@@ -643,9 +724,10 @@ class SupabaseStore(MarketplaceStore):
         if str(trip.get("status") or "").lower() == "completed":
             raise ValueError("trip is already completed")
         now = utcnow()
+        # trips has no `note` column in LoadSaathi; the delivery summary is
+        # recorded as the `delivered` milestone note below.
         self._update("trips", trip_id, {
             "status": "completed",
-            "note": f"{trip.get('note', '')} [finished:{summary}]".strip(),
             "updated_at": now,
         })
         self.record_milestone(trip_id, user_id, "delivered", note or summary)
@@ -669,7 +751,7 @@ class SupabaseStore(MarketplaceStore):
             raise ValueError("only pending offers can be withdrawn")
         now = utcnow()
         self._update("shipment_requests", offer_id, {
-            "status": "withdrawn",
-            "decided_at": now,
+            "status": "cancelled",
+            "updated_at": now,
         })
         return self.get_offer(offer_id)

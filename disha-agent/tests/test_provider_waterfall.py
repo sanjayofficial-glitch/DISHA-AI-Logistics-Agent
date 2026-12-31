@@ -135,6 +135,96 @@ def test_structured_waterfall_uses_first_structured_success(monkeypatch):
     assert result.data == {"action": "find_truck"}
 
 
+def _cloud_provider(monkeypatch, kind: str, reply: str, seen: list):
+    """Build a real Gemini/Groq provider instance with mocked complete()."""
+    if kind == "gemini":
+        from app.providers.gemini import GeminiProvider
+        monkeypatch.setattr(settings, "gemini_api_key", "test-key")
+        provider = GeminiProvider()
+    else:
+        from app.providers.groq import GroqProvider
+        monkeypatch.setattr(settings, "groq_api_key", "test-key")
+        provider = GroqProvider()
+
+    def _complete(system, user):
+        seen.append(user)
+        return reply
+
+    provider.complete = _complete  # type: ignore[method-assign]
+    return provider
+
+
+def test_gemini_complete_structured_strips_fences(monkeypatch):
+    seen: list = []
+    provider = _cloud_provider(monkeypatch, "gemini", '```json\n{"action": "find_truck"}\n```', seen)
+    try:
+        data = provider.complete_structured("s", "find trucks", {"action": "str"})
+        assert data == {"action": "find_truck"}
+        assert "ONLY a JSON object" in seen[0]
+    finally:
+        monkeypatch.undo()
+
+
+def test_groq_complete_structured_strips_fences(monkeypatch):
+    seen: list = []
+    provider = _cloud_provider(monkeypatch, "groq", '```\n{"action": "find_load"}\n```', seen)
+    try:
+        data = provider.complete_structured("s", "find loads", {"action": "str"})
+        assert data == {"action": "find_load"}
+        assert "ONLY a JSON object" in seen[0]
+    finally:
+        monkeypatch.undo()
+
+
+def test_structured_waterfall_invokes_gemini_before_demo(monkeypatch):
+    seen: list = []
+    gemini = _cloud_provider(monkeypatch, "gemini", '{"action": "find_truck"}', seen)
+    try:
+        monkeypatch.setattr(
+            providers_mod, "_provider_chain",
+            lambda: [gemini, DemoProvider()],
+        )
+        result = complete_structured_with_waterfall("s", "u", {})
+        assert result.llm_provider == "gemini"
+        assert result.demo_mode is False
+        assert result.data == {"action": "find_truck"}
+        assert result.attempts == ["gemini"]
+    finally:
+        monkeypatch.undo()
+
+
+def test_structured_waterfall_invokes_groq_before_demo(monkeypatch):
+    seen: list = []
+    groq = _cloud_provider(monkeypatch, "groq", '{"action": "find_load"}', seen)
+    try:
+        monkeypatch.setattr(
+            providers_mod, "_provider_chain",
+            lambda: [groq, DemoProvider()],
+        )
+        result = complete_structured_with_waterfall("s", "u", {})
+        assert result.llm_provider == "groq"
+        assert result.demo_mode is False
+        assert result.data == {"action": "find_load"}
+        assert result.attempts == ["groq"]
+    finally:
+        monkeypatch.undo()
+
+
+def test_structured_waterfall_falls_back_when_cloud_returns_invalid_json(monkeypatch):
+    seen: list = []
+    gemini = _cloud_provider(monkeypatch, "gemini", "no json here", seen)
+    try:
+        monkeypatch.setattr(
+            providers_mod, "_provider_chain",
+            lambda: [gemini, DemoProvider()],
+        )
+        result = complete_structured_with_waterfall("s", "Find trucks from Rourkela to Ranchi", {})
+        assert result.llm_provider == "demo"
+        assert result.attempts == ["gemini", "demo"]
+    finally:
+        monkeypatch.undo()
+
+
 def test_chat_done_payload_has_provider_stamps(client):
     tok = demo_token("demo-shipper-01")
     r = client.post("/chat", json={"message": "help"}, headers=auth_headers(tok))

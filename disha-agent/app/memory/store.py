@@ -7,6 +7,7 @@ in the request body.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
 from pathlib import Path
 
@@ -21,6 +22,8 @@ class MemoryStore:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._lock = threading.Lock()
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS facts (
                 id TEXT PRIMARY KEY,
@@ -48,11 +51,12 @@ class MemoryStore:
             raise ValueError("fact too long")
         fid = f"FACT-{uuid.uuid4().hex[:8].upper()}"
         now = utcnow()
-        self._conn.execute(
-            "INSERT INTO facts (id, user_id, text, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (fid, user_id, txt, now, now),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO facts (id, user_id, text, created_at, updated_at) VALUES (?,?,?,?,?)",
+                (fid, user_id, txt, now, now),
+            )
+            self._conn.commit()
         return {"id": fid, "user_id": user_id, "text": txt,
                 "created_at": now, "updated_at": now}
 
@@ -66,20 +70,22 @@ class MemoryStore:
         if not txt:
             raise ValueError("fact text is required")
         now = utcnow()
-        self._conn.execute(
-            "UPDATE facts SET text=?, updated_at=? WHERE id=? AND user_id=?",
-            (txt, now, fact_id, user_id),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE facts SET text=?, updated_at=? WHERE id=? AND user_id=?",
+                (txt, now, fact_id, user_id),
+            )
+            self._conn.commit()
         return {"id": fact_id, "user_id": user_id, "text": txt,
                 "created_at": row["created_at"], "updated_at": now}
 
     def delete_fact(self, user_id: str, fact_id: str) -> bool:
-        cur = self._conn.execute(
-            "DELETE FROM facts WHERE id=? AND user_id=?", (fact_id, user_id)
-        )
-        self._conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM facts WHERE id=? AND user_id=?", (fact_id, user_id)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def ensure_facts(self, user_id: str, texts: list[str]) -> list[dict]:
         """Idempotently add facts (upsert by exact text). Re-running onboarding
@@ -90,18 +96,20 @@ class MemoryStore:
             txt = text.strip()
             if not txt:
                 continue
-            row = self._conn.execute(
-                "SELECT * FROM facts WHERE user_id=? AND text=?", (user_id, txt)
-            ).fetchone()
-            if row:
-                self._conn.execute(
-                    "UPDATE facts SET updated_at=? WHERE id=?", (now, row["id"])
-                )
-                out.append({"id": row["id"], "user_id": user_id, "text": txt,
-                            "created_at": row["created_at"], "updated_at": now})
-            else:
-                out.append(self.add_fact(user_id, txt))
-        self._conn.commit()
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT * FROM facts WHERE user_id=? AND text=?", (user_id, txt)
+                ).fetchone()
+                if row:
+                    self._conn.execute(
+                        "UPDATE facts SET updated_at=? WHERE id=?", (now, row["id"])
+                    )
+                    self._conn.commit()
+                    out.append({"id": row["id"], "user_id": user_id, "text": txt,
+                                "created_at": row["created_at"], "updated_at": now})
+                    continue
+            # add_fact acquires the lock itself; never call it while holding it.
+            out.append(self.add_fact(user_id, txt))
         return out
 
     # ------------------------------------------------------------------

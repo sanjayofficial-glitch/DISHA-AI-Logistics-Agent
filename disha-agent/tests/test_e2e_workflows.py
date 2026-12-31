@@ -339,8 +339,7 @@ def test_shipment_tracking(client):
         req = requests[0]
         r2 = client.get(f"/portal/shipper/shipments/{req['id']}/tracking",
                         headers=auth_headers(tok))
-        # Tracking endpoint may not exist yet - accept 404 or 200
-        assert r2.status_code in (200, 404)
+        assert r2.status_code == 200
 
 
 # ---------------------------------------------------------------------------
@@ -348,17 +347,51 @@ def test_shipment_tracking(client):
 # ---------------------------------------------------------------------------
 
 def test_epod_endpoint(client):
-    """ePOD endpoint returns proof-of-delivery data."""
+    """ePOD: confirmed/matched is NOT delivered; only a delivered milestone is."""
     tok = demo_token("demo-shipper-01")
     r = client.get("/portal/shipper/requests", headers=auth_headers(tok))
     assert r.status_code == 200
     requests = r.json()["requests"]
-    if requests:
-        req = requests[0]
-        r2 = client.get(f"/portal/shipper/shipments/{req['id']}/epod",
-                        headers=auth_headers(tok))
-        # ePOD endpoint may not exist yet - accept 404 or 200
-        assert r2.status_code in (200, 404)
+    assert requests, "seeded shipper requests expected"
+    req = requests[0]
+    r2 = client.get(f"/portal/shipper/shipments/{req['id']}/epod",
+                    headers=auth_headers(tok))
+    assert r2.status_code == 200
+    body = r2.json()
+    assert body["delivered"] is False
+    # Record a delivered milestone on the accepted offer's trip (TRIP-0001,
+    # owned by demo-transporter-01 for REQ-HIST1), then ePOD must flip True.
+    trip_id = body.get("trip_id") or "TRIP-0001"
+    tok_trucker = demo_token("demo-transporter-01")
+    r3 = client.post(
+        f"/api/tracking/{trip_id}/milestones",
+        json={"milestone": "delivered", "note": "ePOD test delivery"},
+        headers=auth_headers(tok_trucker),
+    )
+    assert r3.status_code == 200
+    r4 = client.get(f"/portal/shipper/shipments/{req['id']}/epod",
+                    headers=auth_headers(tok))
+    assert r4.status_code == 200
+    assert r4.json()["delivered"] is True
+
+
+def test_epod_only_accepted_proofs_count_as_delivered(client, monkeypatch):
+    """submitted/disputed/rejected proofs never flip delivered; accepted do."""
+    from app.db.sqlite import SQLiteStore
+
+    def _proofs(status):
+        def _fake(self, request_id=None, trip_id=None):
+            if request_id == "REQ-HIST3":
+                return [{"id": "DP-1", "status": status}]
+            return []
+        return _fake
+
+    tok = demo_token("demo-shipper-01")
+    for status, expected in (("submitted", False), ("disputed", False), ("rejected", False), ("accepted", True), ("auto_accepted", True)):
+        monkeypatch.setattr(SQLiteStore, "get_delivery_proofs", _proofs(status), raising=False)
+        r = client.get("/portal/shipper/shipments/REQ-HIST3/epod", headers=auth_headers(tok))
+        assert r.status_code == 200
+        assert r.json()["delivered"] is expected, status
 
 
 # ---------------------------------------------------------------------------

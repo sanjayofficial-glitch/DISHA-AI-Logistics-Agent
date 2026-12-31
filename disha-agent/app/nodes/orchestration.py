@@ -121,9 +121,10 @@ def rank(state: DishaState) -> DishaState:
         _emit(state["thread_id"], state["user_id"], "rank", "done", "0 candidates")
         return state
     mode = state.get("search_mode", "find_truck")
+    from ..database import get_store
     from ..tools.marketplace import rank_rows
 
-    candidates = rank_rows(None, rows, state["intent"], mode)
+    candidates = rank_rows(get_store(current_token_ctx()), rows, state["intent"], mode)
     state["candidates"] = candidates
     _emit(state["thread_id"], state["user_id"], "rank", "done", f"{len(candidates)} candidates scored")
 
@@ -264,7 +265,21 @@ def understand(state: DishaState) -> DishaState:
         state["reply"] = intent["clarification"] + (note if note else "")
         return state
 
-    if intent.get("action") in ("help", "track", "chat"):
+    if intent.get("action") == "track":
+        # Intent was already extracted above; a second LLM call here only
+        # re-plans the same message. Answer deterministically and point at
+        # the real tracking surface (status + milestones by request ID).
+        state["status"] = "ok"
+        state["reply"] = bi(state,
+            "To track a shipment, open Tracking and enter your request ID "
+            "(e.g. REQ-XXXX), or check your portal requests for status and "
+            "milestone history.",
+            "Shipment track karne ke liye Tracking page kholkar apna request ID "
+            "(jaise REQ-XXXX) daliye, ya portal me apni requests dekhiye jahan "
+            "status aur milestone history milegi.")
+        return state
+
+    if intent.get("action") in ("help", "chat"):
         state["status"] = "ok"
         result = complete_with_waterfall(SYSTEM_PROMPT, message, start=provider)
         state["reply"] = result.text

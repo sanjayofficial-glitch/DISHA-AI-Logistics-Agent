@@ -5,6 +5,7 @@ Phase 7 exposes these events to the Command Center UI.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 from .config import settings
@@ -18,6 +19,8 @@ class EventStore:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._lock = threading.Lock()
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,12 +44,13 @@ class EventStore:
             "payload_summary": payload_summary,
             "created_at": utcnow(),
         }
-        cur = self._conn.execute(
-            "INSERT INTO events (thread_id, user_id, node, status, payload_summary, created_at) "
-            "VALUES (?,?,?,?,?,?)",
-            (thread_id, user_id, node, status, payload_summary, row["created_at"]),
-        )
-        self._conn.commit()
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO events (thread_id, user_id, node, status, payload_summary, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (thread_id, user_id, node, status, payload_summary, row["created_at"]),
+            )
+            self._conn.commit()
         row["id"] = cur.lastrowid
         return row
 

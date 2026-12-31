@@ -381,7 +381,38 @@ function Shell() {
  *  the DemoLogin accounts become reachable instead of a white screen. */
 function DemoShell() {
   const [user, setUser] = useState<DemoUser | null>(null);
+  const [profile, setProfile] = useState<OnboardingProfile | null>(null);
   const location = useLocation();
+  const navigate = useNavigate();
+
+  // Parity with Shell: any 401 means the session is gone — clear it and land
+  // back on the demo login screen instead of a dead shell.
+  useEffect(() => {
+    setAuthExpiredHandler(() => {
+      setDemoSession(null, null);
+      setUser(null);
+      setProfile(null);
+    });
+    return () => setAuthExpiredHandler(null);
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setProfile(null);
+      return;
+    }
+    let cancelled = false;
+    getOnboardingProfile()
+      .then((res) => {
+        if (!cancelled) setProfile(res.profile);
+      })
+      .catch(() => {
+        if (!cancelled) setProfile(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   if (!user) {
     return (
@@ -397,6 +428,7 @@ function DemoShell() {
   const logout = () => {
     setDemoSession(null, null);
     setUser(null);
+    setProfile(null);
   };
 
   return (
@@ -429,6 +461,13 @@ function DemoShell() {
             ))}
           </nav>
           <div className="flex items-center gap-2 text-xs">
+            <NavLink
+              to="/onboarding"
+              className="text-slate-400 hover:text-slate-200 hidden sm:inline"
+              title="Edit your Disha profile"
+            >
+              Edit profile
+            </NavLink>
             <span className="text-slate-400 hidden sm:inline">{user.display_name}</span>
             <button onClick={logout} className="press p-1.5 rounded-lg text-slate-400 hover:text-red-400" title="Log out" aria-label="Log out">
               <LogOut size={14} />
@@ -444,14 +483,57 @@ function DemoShell() {
             <Route path="/command" element={<CommandCenter />} />
             <Route path="/tracking" element={<TrackingPage />} />
             <Route path="/support" element={<SupportPage />} />
-            <Route path="/shipper" element={roleOf(user) === "shipper" ? <ShipperPortal profile={null} /> : <Navigate to="/trucker" replace />} />
-            <Route path="/shipper/dashboard" element={roleOf(user) === "shipper" ? <ShipperPortal profile={null} /> : <Navigate to="/trucker" replace />} />
-            <Route path="/trucker" element={roleOf(user) === "trucker" ? <TruckerPortal profile={null} /> : <Navigate to="/shipper" replace />} />
-            <Route path="/trucker/dashboard" element={roleOf(user) === "trucker" ? <TruckerPortal profile={null} /> : <Navigate to="/shipper" replace />} />
+            <Route path="/shipper" element={roleOf(user) === "shipper" ? <ShipperPortal profile={profile} /> : <Navigate to="/trucker" replace />} />
+            <Route path="/shipper/dashboard" element={roleOf(user) === "shipper" ? <ShipperPortal profile={profile} /> : <Navigate to="/trucker" replace />} />
+            <Route path="/trucker" element={roleOf(user) === "trucker" ? <TruckerPortal profile={profile} /> : <Navigate to="/shipper" replace />} />
+            <Route path="/trucker/dashboard" element={roleOf(user) === "trucker" ? <TruckerPortal profile={profile} /> : <Navigate to="/shipper" replace />} />
+            <Route
+              path="/onboarding"
+              element={
+                <OnboardingWizard
+                  role={roleOf(user)}
+                  userName={user.display_name}
+                  initial={profile}
+                  onComplete={(p) => {
+                    setProfile(p);
+                    setUser((prev) => (prev ? { ...prev, role: p.role === "trucker" ? "transporter" : "shipper" } : prev));
+                    navigate(`/${p.role}/dashboard`);
+                  }}
+                  onSkip={() => {
+                    localStorage.setItem("disha_onboarding_skipped", "1");
+                    navigate(`/${roleOf(user)}/dashboard`);
+                  }}
+                />
+              }
+            />
             <Route path="*" element={<ChatView />} />
           </Routes>
         </Suspense>
       </main>
+
+      {/* Mobile bottom nav (role-filtered, safe-area aware) — parity with Shell */}
+      <nav
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-800 bg-slate-900/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        aria-label="Mobile navigation"
+      >
+        <div className="grid grid-flow-col auto-cols-fr h-16">
+          {NAV_ITEMS.filter((item) => item.roles.includes(roleOf(user))).map((item) => (
+            <NavLink
+              key={item.path}
+              to={item.path}
+              end={item.path === "/"}
+              className={({ isActive }) =>
+                `flex flex-col items-center justify-center gap-1 text-[10px] font-medium transition-colors ${
+                  isActive ? "text-disha-400" : "text-slate-500 hover:text-slate-300"
+                }`
+              }
+            >
+              {item.icon}
+              {item.label}
+            </NavLink>
+          ))}
+        </div>
+      </nav>
     </div>
   );
 }

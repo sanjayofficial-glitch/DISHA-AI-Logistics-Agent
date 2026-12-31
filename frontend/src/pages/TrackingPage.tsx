@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { trackingStatus, trackingMilestones, trackingRecordMilestone, TrackingStatus, TrackingMilestone } from "../lib/api";
+import { trackingStatus, trackingMilestones, trackingRecordMilestone, getEpod, getOnboardingProfile, getUser, EpodResponse, TrackingStatus, TrackingMilestone } from "../lib/api";
 import { DemoBadge } from "../components/DemoBadge";
 import { GlassCard } from "../components/ui/GlassCard";
 import { EmptyState } from "../components/ui/EmptyState";
@@ -52,6 +52,24 @@ export function TrackingPage() {
   const [recordLine, setRecordLine] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [epod, setEpod] = useState<EpodResponse | null>(null);
+  // Milestone writes are transporter-only: hide the form from shippers.
+  // Role comes from the server profile (demo session is the sync fallback).
+  const [role, setRole] = useState<string | null>(() => getUser()?.role ?? null);
+  const isShipper = role === "shipper";
+  const isTrucker = role === "trucker" || role === "transporter";
+
+  useEffect(() => {
+    let cancelled = false;
+    getOnboardingProfile()
+      .then((res) => {
+        if (!cancelled && res.profile?.role) setRole(res.profile.role);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Fetch only on explicit submit (button/Enter/deep link), never per
   // keystroke: typing an id used to spam status+milestone requests.
@@ -61,14 +79,22 @@ export function TrackingPage() {
     setBusy(true);
     setError(null);
     try {
-      const [s, m] = await Promise.all([trackingStatus(id), trackingMilestones(id)]);
+      const [s, m, ep] = await Promise.all([
+        trackingStatus(id),
+        trackingMilestones(id),
+        // ePOD is shipper-owned; a transporter viewer gets 403 -> null here,
+        // rendered below as "available to the owning shipper", never faked.
+        getEpod(id).catch(() => null),
+      ]);
       setStatus(s.request);
       setMilestones(m.milestones);
       setTripId(m.trip_id ?? null);
+      setEpod(ep);
     } catch (e) {
       setStatus(null);
       setMilestones([]);
       setTripId(null);
+      setEpod(null);
       setError(e instanceof Error ? e.message : "tracking failed");
     } finally {
       setBusy(false);
@@ -170,7 +196,12 @@ export function TrackingPage() {
                 <MilestoneItem key={m.id} m={m} />
               ))}
             </div>
-            {tripId && (
+            {tripId && isShipper && (
+              <p className="mt-4 border-t border-slate-800 pt-3 text-[11px] text-slate-500">
+                Milestone updates can only be recorded by the trip&apos;s transporter — the write form is hidden for shipper accounts.
+              </p>
+            )}
+            {tripId && isTrucker && (
               <div className="mt-4 border-t border-slate-800 pt-3 space-y-2">
                 <div className="text-[10px] uppercase tracking-wide text-slate-500">
                   Record trip update (trip {tripId}; only the trip transporter can post)
@@ -200,6 +231,49 @@ export function TrackingPage() {
                 </div>
                 {recordLine && <div className="text-xs text-emerald-300">{recordLine}</div>}
               </div>
+            )}
+          </GlassCard>
+
+          {/* ePOD — real delivered flag + evidence from the shipper endpoint */}
+          <GlassCard className="p-4 col-span-1 lg:col-span-3">
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400">ePOD — proof of delivery</h2>
+              {epod && (
+                <span className={epod.delivered ? "text-xs font-semibold text-emerald-300" : "text-xs font-semibold text-amber-300"}>
+                  {epod.delivered ? "Delivered" : "Not delivered yet"}
+                </span>
+              )}
+            </div>
+            {epod ? (
+              <div className="text-xs text-slate-300 space-y-1">
+                <div>
+                  Request <span className="font-mono">{epod.request_id}</span> · status{" "}
+                  <span className="font-semibold text-slate-100">{epod.status ?? status.status}</span>
+                </div>
+                <div>
+                  {epod.delivered
+                    ? `Delivery evidence recorded${epod.delivery_at ? ` at ${formatDate(epod.delivery_at)}` : ""}.`
+                    : "No delivery evidence yet — confirmed/booked is not delivered."}
+                </div>
+                <div className="text-slate-400">
+                  Milestones: {epod.milestones.length}
+                  {epod.delivery_proofs?.length ? ` · delivery proofs: ${epod.delivery_proofs.length}` : ""}
+                  {epod.trip_id ? ` · trip ${epod.trip_id}` : ""}
+                </div>
+                {epod.milestones.length > 0 && (
+                  <ul className="space-y-0.5 pt-1">
+                    {epod.milestones.map((m) => (
+                      <li key={m.id}>
+                        {m.milestone.replace(/_/g, " ")}{m.note ? ` — ${m.note}` : ""} · {formatDate(m.created_at)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                ePOD is available to the shipper who owns this request, once delivery evidence is recorded.
+              </p>
             )}
           </GlassCard>
         </div>

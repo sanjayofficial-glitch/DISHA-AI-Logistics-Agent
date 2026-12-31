@@ -244,6 +244,12 @@ class AgentService:
             clear_request_context()
 
     def reject(self, token: str, thread_id: str) -> dict:
+        # Same per-thread lock as approve(): a concurrent approve/reject pair
+        # must not race over the same staged write.
+        with _thread_lock(thread_id):
+            return self._reject_locked(token, thread_id)
+
+    def _reject_locked(self, token: str, thread_id: str) -> dict:
         from .auth import verify_token
 
         claims = verify_token(token)

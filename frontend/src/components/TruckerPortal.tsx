@@ -345,15 +345,20 @@ export function TruckerPortal({ profile }: { profile?: OnboardingProfile | null 
                       Withdraw
                     </button>
                   )}
-                  {o.status === "accepted" && (
+                  {o.status === "accepted" && o.trip_id && (
                     <button
-                      onClick={() => onFinishShipment(o.trip_id || o.id)}
-                      disabled={finishBusy[o.trip_id || o.id]}
+                      onClick={() => onFinishShipment(o.trip_id as string)}
+                      disabled={finishBusy[o.trip_id as string]}
                       className="press text-xs text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 rounded-lg px-2 py-1 transition-colors"
                     >
-                      {finishBusy[o.trip_id || o.id] ? <Loader2 size={11} className="animate-spin" /> : <Truck size={11} />}
+                      {finishBusy[o.trip_id as string] ? <Loader2 size={11} className="animate-spin" /> : <Truck size={11} />}
                       Finish shipment
                     </button>
+                  )}
+                  {o.status === "accepted" && !o.trip_id && (
+                    <span className="max-w-[180px] text-right text-[10px] leading-snug text-slate-500" title="Finishing a shipment acts on a trip (TRIP-…). This accepted offer has no linked trip_id, so an offer id (OFF-…) cannot be sent to the finish endpoint.">
+                      No linked trip — finish unavailable (offer has no trip_id)
+                    </span>
                   )}
                 </div>
               </div>

@@ -56,9 +56,8 @@ def test_shipper_create_load_requires_weight():
     assert result.get("pending_action") is None
 
 
-def test_role_gate_allows_unprofiled_signed_in_user():
-    """Signed-in users can post loads with default shipper role even when
-    onboarding is incomplete (reduced commitment mode)."""
+def test_role_gate_blocks_unprofiled_signed_in_user():
+    """Unprofiled signed-in user is blocked on create_shipment_request (fail closed)."""
     result = _tool_call("unprofiled-writer", "create_shipment_request", {
         "origin": "Rourkela",
         "destination": "Ranchi",
@@ -66,9 +65,55 @@ def test_role_gate_allows_unprofiled_signed_in_user():
         "weight_tonnes": 8,
         "pickup_date": "2026-12-30",
     })
-    assert result.ok is True
-    assert result.data["status"] == "pending"
-    assert result.data["row"]["shipper_user_id"] == "unprofiled-writer"
+    assert result.ok is False
+    assert "requires a completed shipper profile" in (result.error or "").lower()
+
+
+def test_trucker_cannot_create_shipment_request():
+    result = _tool_call("demo-transporter-01", "create_shipment_request", {
+        "origin": "Rourkela",
+        "destination": "Ranchi",
+        "goods": "Steel",
+        "weight_tonnes": 8,
+        "pickup_date": "2026-12-30",
+    })
+    assert result.ok is False
+    assert "requires a completed shipper profile" in (result.error or "").lower()
+
+
+def test_trucker_cannot_accept_offer():
+    result = _tool_call("demo-transporter-01", "accept_offer", {"offer_id": "OFF-HIST4"})
+    assert result.ok is False
+    assert "requires a completed shipper profile" in (result.error or "").lower()
+
+
+def test_trucker_cannot_confirm_request():
+    result = _tool_call("demo-transporter-01", "confirm_request", {"request_id": "REQ-HIST3"})
+    assert result.ok is False
+    assert "requires a completed shipper profile" in (result.error or "").lower()
+
+
+def test_shipper_cannot_create_trip():
+    result = _tool_call("demo-shipper-01", "create_trip", {
+        "origin": "Rourkela",
+        "destination": "Ranchi",
+        "vehicle_type": "open_body",
+        "vehicle_number": "OD-02-XY-9999",
+        "capacity_tonnes": 9,
+        "departure_date": "2026-12-30",
+        "price_per_tonne": 3100,
+    })
+    assert result.ok is False
+    assert "requires a completed trucker profile" in (result.error or "").lower()
+
+
+def test_shipper_cannot_create_transporter_offer():
+    result = _tool_call("demo-shipper-01", "create_transporter_offer", {
+        "request_id": "REQ-HIST3",
+        "price_inr": 50000,
+    })
+    assert result.ok is False
+    assert "requires a completed trucker profile" in (result.error or "").lower()
 
 
 def test_transporter_cannot_accept_own_offer():
@@ -100,7 +145,8 @@ def test_shipper_cannot_record_milestone():
         "trip_id": "TRIP-0001", "milestone": "loaded",
     })
     assert result.ok is False
-    assert "own transporter" in (result.error or "").lower()
+    # Role error (not only trip-ownership): shipper profile fails trucker gate first.
+    assert "requires a completed trucker profile" in (result.error or "").lower()
 
 
 def test_trucker_can_record_milestone_on_own_trip():
@@ -110,6 +156,16 @@ def test_trucker_can_record_milestone_on_own_trip():
     assert result.ok is True
     assert result.data["milestone"]["trip_id"] == "TRIP-0001"
     assert result.data["milestone"]["milestone"] == "loaded"
+
+
+def test_picked_up_milestone_advances_accepted_request_to_in_transit():
+    # TRIP-0001 is linked to REQ-HIST1 via ACCEPTED offer OFF-HIST1 only.
+    result = _tool_call("demo-transporter-01", "record_milestone", {
+        "trip_id": "TRIP-0001", "milestone": "picked_up", "note": "picked up",
+    })
+    assert result.ok is True
+    store = SQLiteStore(settings.db_path)
+    assert store.get_request("REQ-HIST1")["status"] == "in_transit"
 
 
 def test_create_request_stores_stated_load_details():
