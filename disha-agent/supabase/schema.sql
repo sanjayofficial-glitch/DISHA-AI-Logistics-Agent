@@ -20,6 +20,14 @@
 
 -- ---------------------------------------------------------------------------
 -- 1. user_profiles — DISHA onboarding profile (DISHA-owned table)
+--    LOADSAATHI CONFLICT (verified 2026-12-31): LoadSaathi defines
+--    `public.user_profiles` as a VIEW over `users`
+--    (20261204_security_audit_fixes.sql:37, security_invoker, SELECT granted
+--    to authenticated, exposes id + user_type). In a LoadSaathi-based
+--    staging project SKIP this whole section: CREATE POLICY below cannot
+--    target a view. DISHA's role fallback reads `user_type` from that view
+--    fine; DISHA onboarding profiles remain in the backend SQLite store
+--    until a renamed DISHA table (e.g. disha_user_profiles) is decided.
 -- ---------------------------------------------------------------------------
 create table if not exists public.user_profiles (
   id uuid primary key default gen_random_uuid(),
