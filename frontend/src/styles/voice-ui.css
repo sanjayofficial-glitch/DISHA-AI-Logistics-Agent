@@ -1,0 +1,132 @@
+/** All visual styles for voice UI.
+ *  Colors, typography, and component styles specific to the voice AI interface.
+ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Voice-specific color variables */
+:root {
+  --disha-50: #f8f9fa;
+  --disha-100: #e9ecef;
+  --disha-200: #dee2e6;
+  --disha-300: #ced4da;
+  --disha-400: #adb5bd;
+  --disha-500: #6c757d;
+  --disha-600: #343a40;
+  --disha-700: #212529;
+  --disha-800: #495057;
+  --disha-900: #212529;
+  --disha-950: #111827;
+  --disha-950/60: rgba(33, 37, 41, 0.6);
+  --disha-950/40: rgba(33, 37, 41, 0.4);
+  --disha-600/25: rgba(52, 58, 64, 0.25);
+  --disha-600/50: rgba(52, 58, 64, 0.5);
+  --disha-600/40: rgba(52, 58, 64, 0.4);
+}
+
+/* Voice button styles */
+.voice-button {
+  @apply relative inline-flex items-center justify-center gap-2;
+}
+
+.voice-button:hover {
+  @apply bg-disha-500;
+}
+
+/* Mic button variations */
+.mic-listening {
+  @apply animate-pulse bg-red-500/20 border border-red-500/60 text-red-400;
+}
+
+.mic-enabled {
+  @apply bg-disha-600/25 border border-disha-600/50 text-disha-400 hover:bg-disha-600/40;
+}
+
+/* Status indicators */
+.status-dot.listening {
+  @apply bg-disha-500 animate-pulse shadow-glow-amber;
+}
+
+.status-dot.done {
+  @apply bg-emerald-500 shadow-glow-emerald;
+}
+
+.status-dot.error {
+  @apply bg-red-500;
+}
+
+/* Panel backgrounds */
+.voice-panel {
+  @apply bg-slate-950/60 border border-slate-800 rounded-2xl;
+}
+
+.voice-panel-card {
+  @apply bg-slate-950/60 border border-slate-800 rounded-2xl p-4;
+}
+
+/* Text colors */
+.text-disha-400 {
+  @apply text-[#adb5bd];
+}
+
+.text-disha-500 {
+  @apply text-[#343a40];
+}
+
+.text-disha-600 {
+  @apply text-[#343a40];
+}
+
+/* Success/error indicators */
+.success-indicator {
+  @apply flex items-center gap-2;
+}
+
+.success-indicator .check {
+  @apply text-emerald-400;
+}
+
+.error-indicator {
+  @apply flex items-center gap-2 text-red-400;
+}
+
+/* Badge */
+.badge-demo {
+  @apply absolute right-2 top-2 text-[10px] font-semibold uppercase tracking-wide text-disha-500 bg-disha-900/80 rounded px-2 py-0.5;
+}
+
+/* Form elements */
+.voice-input {
+  @apply flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-disha-600/60;
+}
+
+.voice-submit-button {
+  @apply press p-2.5 rounded-xl bg-disha-600/25 border border-disha-600/50 text-disha-400 hover:bg-disha-600/40 disabled:opacity-40;
+}
+
+/* Shortcut hint */
+.shortcut-hint {
+  @apply text-[11px] text-slate-500 mt-1;
+}
+
+/* Animation classes */
+.animate-pulse-slow {
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Responsive */
+@media (max-width: 640px) {
+  .voice-panel .grid {
+    @apply grid-cols-1;
+  }
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-spin {
+    animation: none;
+  }
+}
